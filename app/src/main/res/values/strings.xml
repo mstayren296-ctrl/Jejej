@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">Vesper Admin</string>
+    <string name="brand_tagline">Super Admin Command Center</string>
+    <string name="admin_signin_title">Vesper Admin</string>
+    <string name="admin_signin_subtitle">Authorized administrators only. Manage users, followers, reports, locked groups, and all 92 platform controls live.</string>
+    <string name="auth_email_label">Admin Email</string>
+    <string name="auth_password_label">Password</string>
+    <string name="admin_signin_cta">Unlock Command Center</string>
+    <string name="admin_access_denied_title">Access Denied</string>
+    <string name="admin_access_denied_subtitle">This account does not have administrator privileges. Sign in with the owner or a promoted co-admin account.</string>
+    <string name="admin_sign_out">Sign Out</string>
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_users">Users</string>
+    <string name="nav_content">Content</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_groups">Groups</string>
+    <string name="empty_reports_title">Queue is clear</string>
+    <string name="empty_reports_subtitle">No reports match this filter.</string>
+    <string name="empty_groups_title">No active groups</string>
+    <string name="empty_groups_subtitle">Group lounge rooms created in Vesper will appear here for live moderation.</string>
+    <string name="auth_welcome_subtitle">Watch videos, Shorts, and connect with creators in real time.</string>
+    <string name="auth_sign_in_tab">Sign In</string>
+    <string name="auth_sign_up_tab">Create Account</string>
+    <string name="auth_full_name_label">Full Name</string>
+    <string name="auth_username_label">Username</string>
+    <string name="auth_sign_in_cta">Sign In to Vesper</string>
+    <string name="auth_sign_up_cta">Join Vesper</string>
+    <string name="empty_feed_title">No videos yet</string>
+    <string name="empty_feed_subtitle">No posts yet — tap \'+\' to upload your first video, Short, or photo!</string>
+    <string name="empty_reels_title">No Shorts yet</string>
+    <string name="empty_reels_subtitle">Tap \'+\' to publish the first Short to Vesper.</string>
+</resources>

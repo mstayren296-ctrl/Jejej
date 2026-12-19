@@ -1,0 +1,6 @@
+{
+  "name": "Vesper Admin",
+  "description": "Standalone super admin command center for Vesper: manage 92 live controls, boost or cut user followers, ban/block users and features, enter any locked group without password, moderate incoming reports, and control all posts and analytics in real time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
