@@ -586,6 +586,61 @@ class ExampleUnitTest {
         assertTrue(gate.isOptimisticStateLocked("vid_99", nowMs = 12_000L))
         assertFalse(gate.isOptimisticStateLocked("vid_99", nowMs = 13_000L))
     }
+
+    @Test
+    fun homeFeed_youtubeOrdering_bigVideosOnTopAndFourShortsGrid() {
+        val now = System.currentTimeMillis()
+        val longVideo1 = PostItem(
+            id = "long_1",
+            userId = "u1",
+            mediaType = "video",
+            postType = "video",
+            createdAt = com.google.firebase.Timestamp(java.util.Date(now - 1000L))
+        )
+        val longVideo2 = PostItem(
+            id = "long_2",
+            userId = "u1",
+            mediaType = "video",
+            postType = "video",
+            createdAt = com.google.firebase.Timestamp(java.util.Date(now - 2000L))
+        )
+        val short1 = PostItem(id = "short_1", userId = "u1", mediaType = "video", postType = "short")
+        val short2 = PostItem(id = "short_2", userId = "u1", mediaType = "video", postType = "short")
+        val short3 = PostItem(id = "short_3", userId = "u1", mediaType = "video", postType = "short")
+        val short4 = PostItem(id = "short_4", userId = "u1", mediaType = "video", postType = "short")
+        val short5 = PostItem(id = "short_5", userId = "u1", mediaType = "video", postType = "short")
+
+        val allPosts = listOf(longVideo1, longVideo2, short1, short2, short3, short4, short5)
+
+        val longForm = allPosts.filter { it.isLongVideo || it.isPhotoPost }
+        val shorts = allPosts.filter { it.isShortVideo }
+
+        // 1. Big video on top
+        val firstLong = longForm.firstOrNull()
+        assertNotNull(firstLong)
+        assertEquals("long_1", firstLong?.id)
+
+        // 2. Exactly 4 shorts partitioned for the 2x2 grid
+        val primaryShorts = shorts.take(4)
+        assertEquals(4, primaryShorts.size)
+        assertEquals(listOf("short_1", "short_2", "short_3", "short_4"), primaryShorts.map { it.id })
+
+        // 3. 2x2 grid chunks into rows of 2
+        val gridRows = primaryShorts.chunked(2)
+        assertEquals(2, gridRows.size)
+        assertEquals(2, gridRows[0].size)
+        assertEquals(2, gridRows[1].size)
+
+        // 4. Remaining long videos follow the shorts grid
+        val remainingLong = longForm.drop(1)
+        assertEquals(1, remainingLong.size)
+        assertEquals("long_2", remainingLong.first().id)
+
+        // 5. Remaining shorts follow
+        val remainingShorts = shorts.drop(4)
+        assertEquals(1, remainingShorts.size)
+        assertEquals("short_5", remainingShorts.first().id)
+    }
 }
 
 

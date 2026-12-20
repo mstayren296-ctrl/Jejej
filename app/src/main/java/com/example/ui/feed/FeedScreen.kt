@@ -154,24 +154,32 @@ fun FeedScreen(
         }
     }
 
-    // YouTube Home Feed order: Long Video / Community Post first at top, followed by horizontal Shorts carousel.
-    // If longFormVideos is empty (e.g. user only uploaded vertical videos/shorts), fallback to all filteredPosts so Home is NEVER empty!
+    // YouTube Home Feed ordering:
+    // 1. Big Videos (Long 16:9 videos) always stay on top
+    // 2. 4 Shorts arranged in a 2x2 grid (2 per row, tall and sleek like YouTube)
+    // 3. Remaining long videos
+    // 4. Any additional shorts in 2-column rows
     val shortVideos = remember(filteredPosts) {
         filteredPosts.filter { it.isShortVideo }
     }
     val longFormVideos = remember(filteredPosts) {
         filteredPosts.filter { it.isLongVideo || it.isPhotoPost }
     }
-    val feedVideos = remember(longFormVideos, filteredPosts) {
-        if (longFormVideos.isNotEmpty()) longFormVideos else filteredPosts
-    }
-    val pagedVideos = remember(feedVideos, visibleVideoCount) {
-        feedVideos.take(visibleVideoCount)
-    }
-    val firstVideo = pagedVideos.firstOrNull()
-    val remainingVideos = remember(pagedVideos) { pagedVideos.drop(1) }
+    val firstLongVideo = longFormVideos.firstOrNull()
+    val remainingLongVideos = remember(longFormVideos) { longFormVideos.drop(1) }
+    val primaryShorts = remember(shortVideos) { shortVideos.take(4) }
+    val remainingShorts = remember(shortVideos) { shortVideos.drop(4) }
 
-    val focusedPostIndex by remember(pagedVideos.size, shortVideos.isNotEmpty()) {
+    val pagedVideos = remember(longFormVideos, shortVideos, visibleVideoCount) {
+        val combined = if (longFormVideos.isNotEmpty()) {
+            listOf(longFormVideos.first()) + shortVideos.take(4) + longFormVideos.drop(1) + shortVideos.drop(4)
+        } else {
+            shortVideos
+        }
+        combined.take(visibleVideoCount)
+    }
+
+    val focusedPostIndex by remember(pagedVideos.size) {
         derivedStateOf {
             val layout = listState.layoutInfo
             val viewportCenter = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
@@ -183,14 +191,7 @@ fun FeedScreen(
                     abs(itemCenter - viewportCenter)
                 }
                 ?.let { item ->
-                    val hasShelfAfterFirst = firstVideo != null && shortVideos.isNotEmpty()
-                    val adjusted = when {
-                        item.index == 1 -> 0
-                        hasShelfAfterFirst && item.index > 2 -> item.index - 2
-                        !hasShelfAfterFirst && item.index > 1 -> item.index - 1
-                        else -> 0
-                    }
-                    adjusted.coerceIn(0, (pagedVideos.size - 1).coerceAtLeast(0))
+                    (item.index - 1).coerceIn(0, (pagedVideos.size - 1).coerceAtLeast(0))
                 }
                 ?: -1
         }
@@ -215,9 +216,9 @@ fun FeedScreen(
     }
 
     // Lag-free pagination: advance 5 items at a time locally & request next backend page
-    LaunchedEffect(isNearBottom, pagedVideos.size, feedVideos.size, hasMorePosts, isLoadingMorePosts) {
+    LaunchedEffect(isNearBottom, pagedVideos.size, filteredPosts.size, hasMorePosts, isLoadingMorePosts) {
         if (isNearBottom && pagedVideos.isNotEmpty()) {
-            if (visibleVideoCount < feedVideos.size) {
+            if (visibleVideoCount < filteredPosts.size) {
                 visibleVideoCount += UI_PAGE_STEP
             } else if (hasMorePosts && !isLoadingMorePosts) {
                 onLoadMorePosts()
@@ -345,46 +346,47 @@ fun FeedScreen(
                             }
                         }
                     } else {
-                        if (firstVideo != null) {
+                        // 1. BIG VIDEO ALWAYS ON TOP (if longFormVideos has at least 1 video)
+                        if (firstLongVideo != null) {
                             item(
-                                key = firstVideo.resolvedPostId.ifBlank { firstVideo.resolvedMediaRef },
-                                contentType = if (firstVideo.isPhotoPost) "photo_card" else "video_card"
+                                key = firstLongVideo.resolvedPostId.ifBlank { firstLongVideo.resolvedMediaRef },
+                                contentType = if (firstLongVideo.isPhotoPost) "photo_card" else "video_card"
                             ) {
-                                if (firstVideo.isPhotoPost) {
+                                if (firstLongVideo.isPhotoPost) {
                                     YouTubeCommunityPostCard(
-                                        post = firstVideo,
+                                        post = firstLongVideo,
                                         currentUserId = currentUserId,
-                                        isAuthorVerified = verifiedUserIds.contains(firstVideo.resolvedAuthorId),
-                                        onLikePost = { onLikePost(firstVideo, null) },
-                                        onDislikePost = { onDislikePost(firstVideo) },
-                                        onOpenComments = { onOpenComments(firstVideo) },
-                                        onOpenChannel = { onOpenCreatorChannel(firstVideo) },
-                                        onDeletePost = if (firstVideo.resolvedAuthorId == currentUserId) ({ onDeletePost(firstVideo) }) else null,
-                                        onDeleteAllMyPosts = if (firstVideo.resolvedAuthorId == currentUserId) onDeleteAllMyPosts else null,
-                                        onReportPost = if (firstVideo.resolvedAuthorId != currentUserId) ({ onReportPost(firstVideo) }) else null,
-                                        onBlockUser = if (firstVideo.resolvedAuthorId != currentUserId) ({ onBlockUser(firstVideo) }) else null,
-                                        onToggleVisibility = if (firstVideo.resolvedAuthorId == currentUserId) onToggleVisibility?.let { cb -> { cb(firstVideo) } } else null,
+                                        isAuthorVerified = verifiedUserIds.contains(firstLongVideo.resolvedAuthorId),
+                                        onLikePost = { onLikePost(firstLongVideo, null) },
+                                        onDislikePost = { onDislikePost(firstLongVideo) },
+                                        onOpenComments = { onOpenComments(firstLongVideo) },
+                                        onOpenChannel = { onOpenCreatorChannel(firstLongVideo) },
+                                        onDeletePost = if (firstLongVideo.resolvedAuthorId == currentUserId) ({ onDeletePost(firstLongVideo) }) else null,
+                                        onDeleteAllMyPosts = if (firstLongVideo.resolvedAuthorId == currentUserId) onDeleteAllMyPosts else null,
+                                        onReportPost = if (firstLongVideo.resolvedAuthorId != currentUserId) ({ onReportPost(firstLongVideo) }) else null,
+                                        onBlockUser = if (firstLongVideo.resolvedAuthorId != currentUserId) ({ onBlockUser(firstLongVideo) }) else null,
+                                        onToggleVisibility = if (firstLongVideo.resolvedAuthorId == currentUserId) onToggleVisibility?.let { cb -> { cb(firstLongVideo) } } else null,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("feed_post_card_0")
                                     )
                                 } else {
                                     YouTubeFeedVideoCard(
-                                        post = firstVideo,
+                                        post = firstLongVideo,
                                         currentUserId = currentUserId,
                                         followingUserIds = followingUserIds,
-                                        isAuthorVerified = verifiedUserIds.contains(firstVideo.resolvedAuthorId),
+                                        isAuthorVerified = verifiedUserIds.contains(firstLongVideo.resolvedAuthorId),
                                         onToggleFollow = onToggleFollow,
-                                        onOpenWatch = { onOpenWatchPost(firstVideo) },
-                                        onOpenChannel = { onOpenCreatorChannel(firstVideo) },
-                                        onDoubleTapLike = { onLikePost(firstVideo, true) },
-                                        onToggleLike = { onLikePost(firstVideo, null) },
-                                        onOpenComments = { onOpenComments(firstVideo) },
-                                        onDelete = { onDeletePost(firstVideo) },
+                                        onOpenWatch = { onOpenWatchPost(firstLongVideo) },
+                                        onOpenChannel = { onOpenCreatorChannel(firstLongVideo) },
+                                        onDoubleTapLike = { onLikePost(firstLongVideo, true) },
+                                        onToggleLike = { onLikePost(firstLongVideo, null) },
+                                        onOpenComments = { onOpenComments(firstLongVideo) },
+                                        onDelete = { onDeletePost(firstLongVideo) },
                                         onDeleteAllMyPosts = onDeleteAllMyPosts,
-                                        onReport = { onReportPost(firstVideo) },
-                                        onBlockUser = { onBlockUser(firstVideo) },
-                                        onToggleVisibility = onToggleVisibility?.let { cb -> { cb(firstVideo) } },
+                                        onReport = { onReportPost(firstLongVideo) },
+                                        onBlockUser = { onBlockUser(firstLongVideo) },
+                                        onToggleVisibility = onToggleVisibility?.let { cb -> { cb(firstLongVideo) } },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("feed_post_card_0")
@@ -394,11 +396,11 @@ fun FeedScreen(
                             }
                         }
 
-                        if (shortVideos.isNotEmpty()) {
-                            val shelfShorts = shortVideos.take(12)
-                            item(key = "feed_shorts_shelf_0", contentType = "shorts_shelf") {
-                                YouTubeHomeShortsShelf(
-                                    shorts = shelfShorts,
+                        // 2. 2x2 SHORTS GRID (4 Shorts arranged in 2 columns x 2 rows, matching user screenshot)
+                        if (primaryShorts.isNotEmpty()) {
+                            item(key = "feed_shorts_grid_4", contentType = "shorts_grid_2x2") {
+                                YouTubeHomeShortsGrid(
+                                    shorts = primaryShorts,
                                     currentUserId = currentUserId,
                                     onOpenShort = onOpenShort,
                                     onOpenChannel = onOpenCreatorChannel,
@@ -411,8 +413,9 @@ fun FeedScreen(
                             }
                         }
 
+                        // 3. REMAINING LONG VIDEOS
                         itemsIndexed(
-                            items = remainingVideos,
+                            items = remainingLongVideos,
                             key = { _, post -> post.resolvedPostId.ifBlank { post.resolvedMediaRef } },
                             contentType = { _, post -> if (post.isPhotoPost) "photo_card" else "video_card" }
                         ) { offsetIdx, post ->
@@ -457,11 +460,31 @@ fun FeedScreen(
                                         .testTag("feed_post_card_$index")
                                 )
                             }
-                            HorizontalDivider(
-                                color = GlassBorderSubtle,
-                                thickness = 0.5.dp
-                            )
+                            HorizontalDivider(color = GlassBorderSubtle, thickness = 0.5.dp)
                         }
+
+                        // 4. EXTRA SHORTS BEYOND 4 (in 2-column rows)
+                        if (remainingShorts.isNotEmpty()) {
+                            val extraRows = remainingShorts.chunked(2)
+                            itemsIndexed(
+                                items = extraRows,
+                                key = { idx, row -> "feed_extra_shorts_row_${idx}_" + row.joinToString("_") { it.resolvedPostId } },
+                                contentType = { _, _ -> "shorts_grid_row" }
+                            ) { _, rowItems ->
+                                YouTubeHomeShortsRow(
+                                    rowShorts = rowItems,
+                                    currentUserId = currentUserId,
+                                    onOpenShort = onOpenShort,
+                                    onOpenChannel = onOpenCreatorChannel,
+                                    onToggleLike = { onLikePost(it, null) },
+                                    onDelete = onDeletePost,
+                                    onReport = onReportPost,
+                                    onToggleVisibility = onToggleVisibility,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                            }
+                        }
+
 
                         if (isLoadingMorePosts || visibleVideoCount < longFormVideos.size) {
                             item(key = "feed_pagination_loading") {
@@ -837,7 +860,7 @@ private fun YouTubeFeedVideoCard(
 }
 
 @Composable
-private fun YouTubeHomeShortsShelf(
+private fun YouTubeHomeShortsGrid(
     shorts: List<PostItem>,
     currentUserId: String,
     onOpenShort: (PostItem) -> Unit,
@@ -845,22 +868,25 @@ private fun YouTubeHomeShortsShelf(
     onToggleLike: (PostItem) -> Unit,
     onDelete: (PostItem) -> Unit,
     onReport: (PostItem) -> Unit,
-    onToggleVisibility: ((PostItem) -> Unit)? = null
+    onToggleVisibility: ((PostItem) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
+    if (shorts.isEmpty()) return
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(top = 10.dp, bottom = 12.dp)
     ) {
+        // YouTube Shorts Header with Red Logo
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(24.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(YoutubeRed),
                 contentAlignment = Alignment.Center
@@ -869,46 +895,93 @@ private fun YouTubeHomeShortsShelf(
                     imageVector = Icons.Filled.Whatshot,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
             Text(
                 text = "Shorts",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                ),
                 color = IvoryText
             )
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth()
+        // 2x2 Grid (2 columns x 2 rows, max 4 cards) matching user's YouTube screenshot
+        val gridRows = shorts.take(4).chunked(2)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            items(
-                items = shorts,
-                key = { it.resolvedPostId.ifBlank { it.resolvedMediaRef } },
-                contentType = { "home_short_card" }
-            ) { shortPost ->
-                YouTubeHomeShortCard(
-                    post = shortPost,
-                    currentUserId = currentUserId,
-                    onClick = { onOpenShort(shortPost) },
-                    onOpenChannel = { onOpenChannel(shortPost) },
-                    onToggleLike = { onToggleLike(shortPost) },
-                    onDelete = { onDelete(shortPost) },
-                    onReport = { onReport(shortPost) },
-                    onToggleVisibility = onToggleVisibility?.let { cb -> { cb(shortPost) } },
-                    modifier = Modifier
-                        .width(146.dp)
-                        .height(236.dp)
-                )
+            gridRows.forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    rowItems.forEach { shortPost ->
+                        YouTubeHomeShortGridCard(
+                            post = shortPost,
+                            currentUserId = currentUserId,
+                            onClick = { onOpenShort(shortPost) },
+                            onOpenChannel = { onOpenChannel(shortPost) },
+                            onToggleLike = { onToggleLike(shortPost) },
+                            onDelete = { onDelete(shortPost) },
+                            onReport = { onReport(shortPost) },
+                            onToggleVisibility = onToggleVisibility?.let { cb -> { cb(shortPost) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun YouTubeHomeShortCard(
+private fun YouTubeHomeShortsRow(
+    rowShorts: List<PostItem>,
+    currentUserId: String,
+    onOpenShort: (PostItem) -> Unit,
+    onOpenChannel: (PostItem) -> Unit,
+    onToggleLike: (PostItem) -> Unit,
+    onDelete: (PostItem) -> Unit,
+    onReport: (PostItem) -> Unit,
+    onToggleVisibility: ((PostItem) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        rowShorts.forEach { shortPost ->
+            YouTubeHomeShortGridCard(
+                post = shortPost,
+                currentUserId = currentUserId,
+                onClick = { onOpenShort(shortPost) },
+                onOpenChannel = { onOpenChannel(shortPost) },
+                onToggleLike = { onToggleLike(shortPost) },
+                onDelete = { onDelete(shortPost) },
+                onReport = { onReport(shortPost) },
+                onToggleVisibility = onToggleVisibility?.let { cb -> { cb(shortPost) } },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (rowShorts.size == 1) {
+            Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun YouTubeHomeShortGridCard(
     post: PostItem,
     currentUserId: String,
     onClick: () -> Unit,
@@ -927,12 +1000,13 @@ private fun YouTubeHomeShortCard(
     var menuExpanded by remember { mutableStateOf(false) }
 
     val createdMillis = (post.createdAt ?: post.timestamp)?.toDate()?.time
-    val isNew = createdMillis != null && (System.currentTimeMillis() - createdMillis) < TimeUnit.HOURS.toMillis(24)
+    val isNew = createdMillis != null && (System.currentTimeMillis() - createdMillis) < TimeUnit.HOURS.toMillis(48)
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF16161B))
+            .aspectRatio(9f / 15f)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFF141418))
             .clickable(onClick = onClick)
             .testTag("home_short_card_${post.resolvedPostId}")
     ) {
@@ -941,7 +1015,7 @@ private fun YouTubeHomeShortCard(
                 model = ImageRequest.Builder(context)
                     .data(posterModel)
                     .crossfade(false)
-                    .size(480, 820)
+                    .size(540, 900)
                     .build(),
                 contentDescription = post.resolvedTitle.ifBlank { "Short video" },
                 contentScale = ContentScale.Crop,
@@ -961,61 +1035,74 @@ private fun YouTubeHomeShortCard(
             }
         }
 
+        // Bottom gradient scrim matching YouTube
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(92.dp)
+                .height(100.dp)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
+                        listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.35f),
+                            Color.Black.copy(alpha = 0.88f)
+                        )
                     )
                 )
         )
 
+        // Top badges: Private or New
         if (post.visibility.equals("Private", ignoreCase = true)) {
             Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(6.dp),
+                color = Color.Black.copy(alpha = 0.76f),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
+                    .padding(6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Lock,
                         contentDescription = "Private Short",
                         tint = Color.White,
-                        modifier = Modifier.size(11.dp)
+                        modifier = Modifier.size(10.dp)
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
                         text = "Private",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = Color.White
                     )
                 }
             }
         } else if (isNew) {
             Surface(
-                color = Color.White.copy(alpha = 0.92f),
-                shape = RoundedCornerShape(6.dp),
+                color = Color.White,
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(8.dp)
+                    .padding(6.dp)
             ) {
                 Text(
                     text = "New",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
                     color = Color.Black,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
         }
 
+        // Top-right 3-dots overflow menu
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -1098,26 +1185,33 @@ private fun YouTubeHomeShortCard(
             }
         }
 
+        // Bottom Title + Views count
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 9.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = post.resolvedTitle.ifBlank { post.caption.ifBlank { "@${post.username}" } },
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 17.5.sp
+                ),
                 color = Color.White,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "${formatYouTubeCount(post.viewsCount)} views",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.8f),
-                maxLines = 1
-            )
+            if (post.viewsCount > 0L) {
+                Text(
+                    text = "${formatYouTubeCount(post.viewsCount)} views",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1
+                )
+            }
         }
     }
 }
