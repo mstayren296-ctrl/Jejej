@@ -11,7 +11,6 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
@@ -37,16 +36,19 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
  * Real-time crystal-clear multi-speaker group voice engine.
- * - Uses VOICE_COMMUNICATION source + hardware AcousticEchoCanceler, NoiseSuppressor, and AGC.
- * - Applies a 100Hz high-pass filter, adaptive VAD noise gate (attack + hangover) to eliminate
- *   automatic background noise when silent, and soft-limited makeup gain for loud, clear voices.
- * - Routes audio properly on Android 12+ via setCommunicationDevice + AudioFocus.
- * - Compresses 16kHz 16-bit mono PCM 60ms frames 4:1 via IMA-ADPCM over Firebase RTDB.
+ * - Captures 24kHz wideband HD speech (with 16kHz automatic hardware fallback).
+ * - Uses VOICE_COMMUNICATION source + hardware AcousticEchoCanceler & NoiseSuppressor,
+ *   while intentionally keeping hardware AGC off so silence never pumps background hiss.
+ * - Applies 120Hz high-pass filtering, speech-band (>260Hz) dual-condition VAD gate,
+ *   soft-knee downward noise expander, speech-only adaptive leveller, presence clarity,
+ *   and zero-click fade-in / fade-out tails so idle silence transmits 0 noise.
  */
 class GroupVoiceEngine(context: Context) {
     private val appContext = context.applicationContext
@@ -85,11 +87,15 @@ class GroupVoiceEngine(context: Context) {
     private var membersListener: ValueEventListener? = null
     private var audioRef: DatabaseReference? = null
     private var audioListener: ChildEventListener? = null
+    private var offsetRef: DatabaseReference? = null
+    private var offsetListener: ValueEventListener? = null
     private var myMemberRef: DatabaseReference? = null
     private var myAudioRef: DatabaseReference? = null
     private var audioFocusRequest: AudioFocusRequest? = null
 
-    private val remoteTracks = ConcurrentHashMap<String, AudioTrack>()
+    private data class RemoteTrackHolder(val sampleRate: Int, val track: AudioTrack)
+
+    private val remoteTracks = ConcurrentHashMap<String, RemoteTrackHolder>()
     private val remoteLastSeq = ConcurrentHashMap<String, Long>()
     private val remoteDecoderStates = ConcurrentHashMap<String, ImaAdpcm.State>()
 
@@ -97,12 +103,20 @@ class GroupVoiceEngine(context: Context) {
     private var currentUser: UserProfile = UserProfile()
 
     @Volatile
-    private var joinedAtMs: Long = 0L
+    private var serverOffsetMs: Long = 0L
+
+    @Volatile
+    private var joinedAtServerMs: Long = 0L
+
+    @Volatile
+    private var lastRemoteAudioAtMs: Long = 0L
 
     // Voice note recorder
     private var voiceNoteRecorder: MediaRecorder? = null
     private var voiceNoteFile: File? = null
     private var voiceNoteStartMillis: Long = 0L
+
+    private fun serverNowMs(): Long = System.currentTimeMillis() + serverOffsetMs
 
     @SuppressLint("MissingPermission")
     fun joinVoiceRoom(groupId: String, uid: String, user: UserProfile) {
@@ -111,7 +125,8 @@ class GroupVoiceEngine(context: Context) {
 
         currentUid = uid
         currentUser = user
-        joinedAtMs = System.currentTimeMillis()
+        joinedAtServerMs = serverNowMs()
+        lastRemoteAudioAtMs = 0L
         _voiceError.value = null
         _activeGroupId.value = groupId
         _isMuted.value = false
@@ -119,6 +134,22 @@ class GroupVoiceEngine(context: Context) {
 
         requestVoiceAudioFocus()
         configureCommunicationAudio(speakerOn = true)
+
+        val oRef = rtdb.getReference(".info/serverTimeOffset")
+        val oListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val offset = snapshot.getValue(Long::class.java) ?: 0L
+                serverOffsetMs = offset
+                if (joinedAtServerMs <= 0L) {
+                    joinedAtServerMs = System.currentTimeMillis() + offset
+                }
+            }
+
+            override fun onCancelled(error: DatabaseError) = Unit
+        }
+        offsetRef = oRef
+        offsetListener = oListener
+        oRef.addValueEventListener(oListener)
 
         val roomBase = rtdb.getReference("voice_rooms").child(groupId)
         val mRef = roomBase.child("members")
@@ -219,8 +250,11 @@ class GroupVoiceEngine(context: Context) {
 
         membersListener?.let { listener -> membersRef?.removeEventListener(listener) }
         audioListener?.let { listener -> audioRef?.removeEventListener(listener) }
+        offsetListener?.let { listener -> offsetRef?.removeEventListener(listener) }
         membersListener = null
         audioListener = null
+        offsetListener = null
+        offsetRef = null
 
         myMemberRef?.removeValue()
         myAudioRef?.removeValue()
@@ -241,27 +275,55 @@ class GroupVoiceEngine(context: Context) {
     @SuppressLint("MissingPermission")
     private fun startCaptureLoop(uid: String, selfAudioRef: DatabaseReference) {
         captureJob = engineScope.launch {
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
+            var activeSampleRate = SAMPLE_RATE_HD
+            var minBuf = AudioRecord.getMinBufferSize(
+                activeSampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SAMPLES * 4)
+            )
+            if (minBuf <= 0) {
+                activeSampleRate = SAMPLE_RATE_STD
+                minBuf = AudioRecord.getMinBufferSize(
+                    activeSampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+            }
+            val frameSamples = (activeSampleRate * FRAME_DURATION_MS) / 1000
+            val safeBufBytes = minBuf.coerceAtLeast(frameSamples * 4) * 2
 
             var recorder = AudioRecord(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
+                activeSampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
+                safeBufBytes
             )
+            if (recorder.state != AudioRecord.STATE_INITIALIZED && activeSampleRate != SAMPLE_RATE_STD) {
+                runCatching { recorder.release() }
+                activeSampleRate = SAMPLE_RATE_STD
+                val stdFrames = (activeSampleRate * FRAME_DURATION_MS) / 1000
+                val stdMin = AudioRecord.getMinBufferSize(
+                    activeSampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(stdFrames * 4)
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    activeSampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    stdMin * 2
+                )
+            }
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 runCatching { recorder.release() }
                 recorder = AudioRecord(
                     MediaRecorder.AudioSource.MIC,
-                    SAMPLE_RATE,
+                    activeSampleRate,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2
+                    safeBufBytes
                 )
             }
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
@@ -271,6 +333,8 @@ class GroupVoiceEngine(context: Context) {
                 return@launch
             }
 
+            // Hardware AEC + NoiseSuppressor enabled; hardware AGC intentionally kept OFF
+            // so silence never causes mic gain pumping or continuous background static.
             val aec = runCatching {
                 if (AcousticEchoCanceler.isAvailable()) {
                     AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
@@ -281,37 +345,44 @@ class GroupVoiceEngine(context: Context) {
                     NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
                 } else null
             }.getOrNull()
-            val agc = runCatching {
-                if (AutomaticGainControl.isAvailable()) {
-                    AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
-                } else null
-            }.getOrNull()
 
-            val pcmBuffer = ShortArray(FRAME_SAMPLES)
-            val cleanBuffer = ShortArray(FRAME_SAMPLES)
+            val activeFrameSamples = (activeSampleRate * FRAME_DURATION_MS) / 1000
+            val pcmBuffer = ShortArray(activeFrameSamples)
+            val filteredFloat = FloatArray(activeFrameSamples)
+            val cleanBuffer = ShortArray(activeFrameSamples)
             val encoderState = ImaAdpcm.State()
             var seq = 0L
             var lastLevelPush = 0L
 
-            // High-pass filter state (~100Hz cutoff at 16kHz to cut rumble/hum/buzz)
+            // 120Hz high-pass filter coefficients (cuts AC mains hum, DC offset, wind/fan rumble)
+            val hpAlpha = if (activeSampleRate >= 24000) 0.969f else 0.954f
             var hpPrevIn = 0f
             var hpPrevOut = 0f
 
-            // Adaptive VAD noise gate state (attack + hysteresis + hangover)
-            var noiseFloorRms = 0.006f
+            // 260Hz speech-presence detector filter (keeps steady low hum from triggering VAD)
+            val speechHpAlpha = if (activeSampleRate >= 24000) 0.934f else 0.903f
+            var spPrevIn = 0f
+            var spPrevOut = 0f
+
+            // Clarity presence shelf state
+            var preEmphPrev = 0f
+
+            // Adaptive VAD + software speech leveller state
+            var noiseFloorRms = 0.005f
+            var speechGain = 1.9f
             var consecutiveVoiceFrames = 0
             var hangoverFramesLeft = 0
             var isGateOpen = false
             var wasSpeakingPushed = false
-            var warmupFrames = 3
+            var warmupFrames = 5
 
             try {
                 recorder.startRecording()
                 while (isActive && _activeGroupId.value != null) {
-                    val read = recorder.read(pcmBuffer, 0, FRAME_SAMPLES)
+                    val read = recorder.read(pcmBuffer, 0, activeFrameSamples)
                     if (read <= 0) continue
 
-                    // Discard initial hardware startup pop/transient frames
+                    // Discard initial hardware startup click/transient frames
                     if (warmupFrames > 0) {
                         warmupFrames -= 1
                         continue
@@ -330,36 +401,66 @@ class GroupVoiceEngine(context: Context) {
                         continue
                     }
 
-                    // Step 1: High-pass filter to eliminate DC offset & low-frequency hum/buzz
-                    var sumSq = 0.0
+                    // Step 1: 120Hz High-Pass Filter + Speech-Band (>260Hz) VAD Energy Measurement
+                    var sumSqTotal = 0.0
+                    var sumSqSpeech = 0.0
+                    var peakAbs = 0f
                     for (i in 0 until read) {
-                        val x = pcmBuffer[i].toFloat()
-                        val y = HPF_ALPHA * (hpPrevOut + x - hpPrevIn)
+                        val x = pcmBuffer[i] / 32768f
+                        val y = hpAlpha * (hpPrevOut + x - hpPrevIn)
                         hpPrevIn = x
                         hpPrevOut = y
-                        val norm = y / 32768f
-                        sumSq += (norm * norm).toDouble()
-                        cleanBuffer[i] = y.toInt().coerceIn(-32768, 32767).toShort()
-                    }
-                    val rawRms = sqrt(sumSq / read).toFloat()
+                        filteredFloat[i] = y
 
-                    // Step 2: Adaptive noise floor tracking (only updates when gate is closed)
+                        val sp = speechHpAlpha * (spPrevOut + y - spPrevIn)
+                        spPrevIn = y
+                        spPrevOut = sp
+
+                        val ay = abs(y)
+                        if (ay > peakAbs) peakAbs = ay
+                        sumSqTotal += (y * y).toDouble()
+                        sumSqSpeech += (sp * sp).toDouble()
+                    }
+                    val rawRms = sqrt(sumSqTotal / read).toFloat()
+                    val speechRms = sqrt(sumSqSpeech / read).toFloat()
+
+                    val now = System.currentTimeMillis()
+                    val echoGuardMultiplier = if (_isSpeakerOn.value && (now - lastRemoteAudioAtMs) < 160L) {
+                        1.35f
+                    } else {
+                        1.0f
+                    }
+
+                    // Step 2: Adaptive Noise Floor Tracking (strictly while gate is closed)
                     if (!isGateOpen) {
-                        val target = rawRms.coerceIn(0.003f, 0.022f)
-                        noiseFloorRms = if (target < noiseFloorRms) {
-                            noiseFloorRms * 0.85f + target * 0.15f
+                        val measuredFloor = minOf(rawRms, speechRms * 1.15f).coerceIn(0.002f, 0.014f)
+                        noiseFloorRms = if (measuredFloor < noiseFloorRms) {
+                            noiseFloorRms * 0.80f + measuredFloor * 0.20f
                         } else {
-                            noiseFloorRms * 0.96f + target * 0.04f
+                            noiseFloorRms * 0.985f + measuredFloor * 0.015f
                         }
                     }
 
-                    val openThreshold = maxOf(noiseFloorRms * 2.8f, MIN_VOICE_OPEN_RMS)
-                    val closeThreshold = maxOf(noiseFloorRms * 2.0f, MIN_VOICE_CLOSE_RMS)
+                    val openThreshold = max(noiseFloorRms * 3.5f, MIN_VOICE_OPEN_RMS) * echoGuardMultiplier
+                    val closeThreshold = max(noiseFloorRms * 2.2f, MIN_VOICE_CLOSE_RMS) * echoGuardMultiplier
+                    val minPeakThreshold = MIN_VOICE_PEAK * echoGuardMultiplier
+
+                    var isOpeningFrame = false
+                    var isTailClosingFrame = false
+                    var hangoverGain = 1.0f
 
                     if (isGateOpen) {
-                        if (rawRms >= closeThreshold) {
+                        if (speechRms >= closeThreshold && peakAbs >= minPeakThreshold * 0.65f) {
                             hangoverFramesLeft = HANGOVER_FRAMES
                         } else if (hangoverFramesLeft > 0) {
+                            hangoverGain = when (hangoverFramesLeft) {
+                                3 -> 0.55f
+                                2 -> 0.24f
+                                else -> 0.0f
+                            }
+                            if (hangoverFramesLeft == 1) {
+                                isTailClosingFrame = true
+                            }
                             hangoverFramesLeft -= 1
                         } else {
                             isGateOpen = false
@@ -367,10 +468,12 @@ class GroupVoiceEngine(context: Context) {
                             encoderState.reset()
                         }
                     } else {
-                        if (rawRms >= openThreshold) {
+                        if (speechRms >= openThreshold && peakAbs >= minPeakThreshold) {
                             consecutiveVoiceFrames += 1
-                            if (consecutiveVoiceFrames >= ATTACK_FRAMES) {
+                            // Fast 1-frame onset on clear voice so start of words never clips
+                            if (speechRms >= openThreshold * 1.25f || consecutiveVoiceFrames >= ATTACK_FRAMES) {
                                 isGateOpen = true
+                                isOpeningFrame = true
                                 hangoverFramesLeft = HANGOVER_FRAMES
                                 encoderState.reset()
                             }
@@ -379,10 +482,10 @@ class GroupVoiceEngine(context: Context) {
                         }
                     }
 
-                    val now = System.currentTimeMillis()
+                    // Silence Gate Closed -> Transmit ZERO bytes so listener hears absolute silence
                     if (!isGateOpen) {
                         _localSpeakingLevel.value = 0f
-                        if (wasSpeakingPushed && now - lastLevelPush > 180L) {
+                        if (wasSpeakingPushed && now - lastLevelPush > 150L) {
                             lastLevelPush = now
                             wasSpeakingPushed = false
                             pushMemberPresence(speakingLevel = 0f)
@@ -390,19 +493,57 @@ class GroupVoiceEngine(context: Context) {
                         continue
                     }
 
-                    // Step 3: Clean voice makeup gain with smooth soft-limiter (louder & clearer without clipping)
-                    val normalizedLevel = ((rawRms - closeThreshold * 0.5f) * 6.5f).coerceIn(0.08f, 1f)
+                    // Step 3: Speech-Only Adaptive Leveller (boosts clear speech, NEVER silence)
+                    if (speechRms >= closeThreshold && hangoverGain > 0.8f) {
+                        val desiredGain = (TARGET_SPEECH_RMS / max(rawRms, 0.02f)).coerceIn(1.2f, 3.0f)
+                        val coeff = if (desiredGain < speechGain) 0.25f else 0.06f
+                        speechGain = speechGain * (1f - coeff) + desiredGain * coeff
+                    }
+
+                    val normalizedLevel = ((speechRms - closeThreshold * 0.4f) * 6.5f).coerceIn(0.08f, 1f)
                     _localSpeakingLevel.value = normalizedLevel
                     wasSpeakingPushed = true
-                    if (now - lastLevelPush > 220L) {
+                    if (now - lastLevelPush > 200L) {
                         lastLevelPush = now
                         pushMemberPresence(speakingLevel = normalizedLevel)
                     }
 
+                    // Step 4: Soft-Knee Downward Noise Expander + Clarity Presence + Zero-Click Fade Envelope
+                    val noiseGateFloor = max(noiseFloorRms * 1.8f, 0.008f)
+                    val fadeInSamples = minOf(read, (activeSampleRate * 6) / 1000)
+
                     for (i in 0 until read) {
-                        val boosted = (cleanBuffer[i] / 32768.0) * TRANSMIT_GAIN
-                        val limited = tanh(boosted)
-                        cleanBuffer[i] = (limited * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                        var s = filteredFloat[i]
+
+                        // Soft-knee downward expander suppresses tiny room noise between syllables
+                        val absS = abs(s)
+                        if (absS < noiseGateFloor) {
+                            val ratio = absS / noiseGateFloor
+                            s *= (ratio * ratio)
+                        }
+
+                        // Subtle high-frequency voice clarity shelf
+                        val clarity = s + 0.16f * (s - preEmphPrev)
+                        preEmphPrev = s
+
+                        // Smooth fade-in at start of speech & fade-to-zero on final closing frame
+                        var env = hangoverGain
+                        if (isOpeningFrame && i < fadeInSamples) {
+                            env *= (i.toFloat() / fadeInSamples.toFloat())
+                        }
+                        if (isTailClosingFrame) {
+                            val tailFrac = 1f - (i.toFloat() / read.toFloat())
+                            env = (0.20f * tailFrac).coerceAtLeast(0f)
+                        }
+
+                        val shaped = tanh((clarity * speechGain * env).toDouble())
+                        cleanBuffer[i] = (shaped * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                    }
+
+                    if (isTailClosingFrame) {
+                        isGateOpen = false
+                        consecutiveVoiceFrames = 0
+                        hangoverFramesLeft = 0
                     }
 
                     val encoded = ImaAdpcm.encode(cleanBuffer, read, encoderState)
@@ -411,11 +552,17 @@ class GroupVoiceEngine(context: Context) {
                     selfAudioRef.setValue(
                         mapOf(
                             "uid" to uid,
+                            "v" to 2,
+                            "sr" to activeSampleRate,
                             "seq" to seq,
                             "ts" to ServerValue.TIMESTAMP,
                             "pcm" to b64
                         )
                     )
+
+                    if (isTailClosingFrame) {
+                        encoderState.reset()
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Capture loop stopped", e)
@@ -424,7 +571,6 @@ class GroupVoiceEngine(context: Context) {
                 runCatching { recorder.release() }
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
-                runCatching { agc?.release() }
             }
         }
     }
@@ -433,13 +579,18 @@ class GroupVoiceEngine(context: Context) {
         val speakerUid = snapshot.key ?: return
         if (speakerUid == currentUid) return
         val ts = snapshot.child("ts").getValue(Long::class.java) ?: 0L
-        if (ts > 0L && (System.currentTimeMillis() - ts > 1_800L || ts < joinedAtMs - 1_000L)) {
+        val nowServer = serverNowMs()
+        if (ts > 0L && (nowServer - ts > 2_000L || ts < joinedAtServerMs - 2_000L)) {
             return
         }
         val seq = snapshot.child("seq").getValue(Long::class.java) ?: return
         val last = remoteLastSeq[speakerUid] ?: -1L
         if (seq <= last) return
         remoteLastSeq[speakerUid] = seq
+
+        val codecVersion = snapshot.child("v").getValue(Int::class.java) ?: 1
+        val sampleRate = (snapshot.child("sr").getValue(Int::class.java) ?: SAMPLE_RATE_STD)
+            .coerceIn(8000, 48000)
 
         val b64 = snapshot.child("pcm").getValue(String::class.java) ?: return
         val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return
@@ -448,60 +599,95 @@ class GroupVoiceEngine(context: Context) {
         playbackExecutor.execute {
             if (_activeGroupId.value == null) return@execute
             val state = remoteDecoderStates.getOrPut(speakerUid) { ImaAdpcm.State() }
-            val pcm = ImaAdpcm.decode(bytes, state)
+            val pcm = if (codecVersion >= 2) {
+                ImaAdpcm.decodeV2(bytes, state)
+            } else {
+                ImaAdpcm.decodeLegacy(bytes, state)
+            }
             if (pcm.isEmpty()) return@execute
 
-            // Gentle receiver makeup boost with soft limiter for loud, crisp voice output
+            // Compute RMS and clamp ultra-low quantization floor to exact zero
+            var sumSq = 0.0
             for (i in pcm.indices) {
-                val boosted = (pcm[i] / 32768.0) * RECEIVE_GAIN
-                pcm[i] = (tanh(boosted) * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                val n = pcm[i] / 32768.0
+                sumSq += n * n
+            }
+            val frameRms = sqrt(sumSq / pcm.size).toFloat()
+            if (frameRms < 0.0045f) {
+                pcm.fill(0)
+            } else {
+                for (i in pcm.indices) {
+                    val sampleNorm = pcm[i] / 32768.0
+                    val absS = abs(sampleNorm)
+                    val cleaned = if (absS < 0.006) {
+                        val r = absS / 0.006
+                        sampleNorm * (r * r)
+                    } else {
+                        sampleNorm
+                    }
+                    val out = tanh(cleaned * RECEIVE_GAIN)
+                    pcm[i] = (out * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+                }
             }
 
-            val track = getOrCreateRemoteTrack(speakerUid)
+            lastRemoteAudioAtMs = System.currentTimeMillis()
+            val track = getOrCreateRemoteTrack(speakerUid, sampleRate)
             runCatching {
                 track.write(pcm, 0, pcm.size)
             }
         }
     }
 
-    private fun getOrCreateRemoteTrack(speakerUid: String): AudioTrack {
-        return remoteTracks.getOrPut(speakerUid) {
-            val minBuf = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SAMPLES * 8)
-
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuf * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-                .apply {
-                    setVolume(AudioTrack.getMaxVolume())
-                    play()
-                }
+    private fun getOrCreateRemoteTrack(speakerUid: String, sampleRate: Int): AudioTrack {
+        val existing = remoteTracks[speakerUid]
+        if (existing != null && existing.sampleRate == sampleRate) {
+            return existing.track
         }
+        if (existing != null) {
+            runCatching { existing.track.stop() }
+            runCatching { existing.track.release() }
+            remoteTracks.remove(speakerUid)
+        }
+
+        val frameSamples = (sampleRate * FRAME_DURATION_MS) / 1000
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(frameSamples * 6)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+            .apply {
+                setVolume(AudioTrack.getMaxVolume())
+                play()
+            }
+
+        remoteTracks[speakerUid] = RemoteTrackHolder(sampleRate, track)
+        return track
     }
 
     private fun releaseRemoteTrack(speakerUid: String) {
         remoteLastSeq.remove(speakerUid)
         remoteDecoderStates.remove(speakerUid)
-        remoteTracks.remove(speakerUid)?.let { track ->
-            runCatching { track.stop() }
-            runCatching { track.release() }
+        remoteTracks.remove(speakerUid)?.let { holder ->
+            runCatching { holder.track.stop() }
+            runCatching { holder.track.release() }
         }
     }
 
@@ -569,7 +755,6 @@ class GroupVoiceEngine(context: Context) {
                 @Suppress("DEPRECATION")
                 audioManager.isSpeakerphoneOn = speakerOn
             }
-            // Ensure call stream isn't stuck whisper-quiet
             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
             if (curVol < maxVol / 2 && maxVol > 0) {
@@ -597,7 +782,7 @@ class GroupVoiceEngine(context: Context) {
         }
     }
 
-    // HD AAC-LC Voice Note Recording for Group Chat
+    // HD Wideband AAC-LC Voice Note Recording for Group Chat (VOICE_RECOGNITION avoids call-band hiss)
     fun startVoiceNoteRecording(): Boolean {
         stopVoiceNoteRecording(discard = true)
         return try {
@@ -609,11 +794,11 @@ class GroupVoiceEngine(context: Context) {
                 MediaRecorder()
             }
             recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioSamplingRate(44100)
-                setAudioEncodingBitRate(128000)
+                setAudioSamplingRate(48000)
+                setAudioEncodingBitRate(160000)
                 setOutputFile(file.absolutePath)
                 prepare()
                 start()
@@ -657,15 +842,16 @@ class GroupVoiceEngine(context: Context) {
 
     companion object {
         private const val TAG = "GroupVoiceEngine"
-        private const val SAMPLE_RATE = 16000
-        private const val FRAME_SAMPLES = 960 // 60ms low-latency frame
-        private const val HPF_ALPHA = 0.96f // ~100Hz high-pass cutoff
-        private const val MIN_VOICE_OPEN_RMS = 0.018f
-        private const val MIN_VOICE_CLOSE_RMS = 0.012f
-        private const val ATTACK_FRAMES = 2 // ~120ms speech onset confirmation
-        private const val HANGOVER_FRAMES = 4 // ~240ms smooth word-end tail
-        private const val TRANSMIT_GAIN = 2.6
-        private const val RECEIVE_GAIN = 1.35
+        private const val SAMPLE_RATE_HD = 24000
+        private const val SAMPLE_RATE_STD = 16000
+        private const val FRAME_DURATION_MS = 40 // crisp 40ms low-latency frame
+        private const val MIN_VOICE_OPEN_RMS = 0.022f
+        private const val MIN_VOICE_CLOSE_RMS = 0.014f
+        private const val MIN_VOICE_PEAK = 0.055f
+        private const val TARGET_SPEECH_RMS = 0.18f
+        private const val ATTACK_FRAMES = 2
+        private const val HANGOVER_FRAMES = 3 // ~120ms smooth tail with zero-fade
+        private const val RECEIVE_GAIN = 1.15
     }
 }
 
@@ -698,15 +884,16 @@ private object ImaAdpcm {
     )
 
     fun encode(pcm: ShortArray, count: Int, state: State): ByteArray {
-        val outSize = 4 + (count + 1) / 2
+        val outSize = 5 + (count + 1) / 2
         val out = ByteArray(outSize)
         val pred = state.predictor.coerceIn(-32768, 32767)
         out[0] = (pred and 0xFF).toByte()
         out[1] = ((pred shr 8) and 0xFF).toByte()
         out[2] = state.index.coerceIn(0, 88).toByte()
-        out[3] = (count and 0xFF).toByte()
+        out[3] = ((count shr 8) and 0xFF).toByte()
+        out[4] = (count and 0xFF).toByte()
 
-        var outPos = 4
+        var outPos = 5
         var highNibble = false
         var currentByte = 0
 
@@ -727,7 +914,32 @@ private object ImaAdpcm {
         return out
     }
 
-    fun decode(data: ByteArray, state: State): ShortArray {
+    fun decodeV2(data: ByteArray, state: State): ShortArray {
+        if (data.size <= 5) return ShortArray(0)
+        val predLow = data[0].toInt() and 0xFF
+        val predHigh = data[1].toInt()
+        state.predictor = ((predHigh shl 8) or predLow).toShort().toInt()
+        state.index = (data[2].toInt() and 0xFF).coerceIn(0, 88)
+        val expectedCount = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+        val maxSamples = (data.size - 5) * 2
+        val count = expectedCount.coerceIn(0, maxSamples)
+        if (count == 0) return ShortArray(0)
+
+        val pcm = ShortArray(count)
+        var outIdx = 0
+        for (i in 5 until data.size) {
+            val b = data[i].toInt() and 0xFF
+            if (outIdx < count) {
+                pcm[outIdx++] = decodeSample(b and 0x0F, state).toShort()
+            }
+            if (outIdx < count) {
+                pcm[outIdx++] = decodeSample((b shr 4) and 0x0F, state).toShort()
+            }
+        }
+        return pcm
+    }
+
+    fun decodeLegacy(data: ByteArray, state: State): ShortArray {
         if (data.size <= 4) return ShortArray(0)
         val predLow = data[0].toInt() and 0xFF
         val predHigh = data[1].toInt()

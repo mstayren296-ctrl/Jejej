@@ -101,7 +101,9 @@ import com.example.data.PostItem
 import com.example.data.UiState
 import com.example.data.formatYouTubeCount
 import com.example.data.rememberResolvedMediaModel
+import com.example.ui.components.ActivePlayerCoordinator
 import com.example.ui.components.FloatingHeartBurst
+import kotlinx.coroutines.delay
 import com.example.ui.components.LuxuryEmptyStateCard
 import com.example.ui.components.OfficialVerifiedBadge
 import com.example.ui.components.ShortsSkeletonPlaceholder
@@ -183,14 +185,25 @@ fun ReelsScreen(
                     )
                 } else {
                     val pagerState = rememberPagerState(pageCount = { reels.size })
+                    var settledActivePage by remember(reels.size) { mutableIntStateOf(pagerState.currentPage) }
 
                     LaunchedEffect(targetShortPostId, reels) {
                         if (!targetShortPostId.isNullOrBlank() && reels.isNotEmpty()) {
                             val idx = reels.indexOfFirst { it.resolvedPostId == targetShortPostId }
                             if (idx >= 0) {
                                 pagerState.scrollToPage(idx)
+                                settledActivePage = idx
                                 onTargetShortConsumed()
                             }
+                        }
+                    }
+
+                    LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress, isScreenActive) {
+                        if (!isScreenActive || pagerState.isScrollInProgress) {
+                            ActivePlayerCoordinator.stopAllExcept()
+                        } else {
+                            delay(55L)
+                            settledActivePage = pagerState.settledPage
                         }
                     }
 
@@ -203,14 +216,15 @@ fun ReelsScreen(
 
                     VerticalPager(
                         state = pagerState,
-                        beyondViewportPageCount = 0,
+                        beyondViewportPageCount = 1,
                         key = { idx -> reels.getOrNull(idx)?.resolvedPostId?.ifBlank { idx.toString() } ?: "reel_removed_$idx" },
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("reels_vertical_pager")
                     ) { page ->
                         val reel = reels.getOrNull(page) ?: return@VerticalPager
-                        val isActive = isScreenActive && pagerState.currentPage == page
+                        val keepPlayerAlive = isScreenActive && settledActivePage == page
+                        val isPlaying = keepPlayerAlive && !pagerState.isScrollInProgress
                         ReelPageItem(
                             reel = reel,
                             currentUserId = currentUserId,
@@ -221,7 +235,8 @@ fun ReelsScreen(
                             onOpenSearch = onOpenSearch,
                             onWatchMinuteTick = { mins -> onWatchMinuteTick(reel, mins) },
                             onViewQualified30s = { onViewQualified30s(reel) },
-                            isActive = isActive,
+                            isActive = isPlaying,
+                            keepPlayerAlive = keepPlayerAlive,
                             isMuted = isMuted,
                             onToggleMute = onToggleMute,
                             onDoubleTapLike = { onLikeReel(reel, true) },
@@ -256,6 +271,7 @@ private fun ReelPageItem(
     onWatchMinuteTick: (Long) -> Unit,
     onViewQualified30s: () -> Unit,
     isActive: Boolean,
+    keepPlayerAlive: Boolean,
     isMuted: Boolean,
     onToggleMute: () -> Unit,
     onDoubleTapLike: () -> Unit,
@@ -302,56 +318,56 @@ private fun ReelPageItem(
                 .fillMaxSize()
         ) {
             if (mediaType == "video") {
-                if (isActive) {
-                    VesperVideoPlayer(
-                        videoUrl = mediaRef,
-                        isActive = true,
-                        keepPlayerAlive = true,
-                        playerOwnerTag = "short_${reel.resolvedPostId}",
-                        isMuted = isMuted,
-                        onToggleMute = null,
-                        showControls = false,
-                        cropToFill = true,
-                        allowBackgroundAudio = false,
-                        onWatchMinuteTick = onWatchMinuteTick,
-                        onViewQualified30s = onViewQualified30s,
-                        allowTapToTogglePlayPause = true,
-                        showBottomProgressBar = true,
-                        onDoubleTapCenter = {
-                            val now = System.currentTimeMillis()
-                            if (now - lastDoubleTapMs >= 450L) {
-                                lastDoubleTapMs = now
-                                burstTrigger += 1
-                                if (!isLiked) {
-                                    onDoubleTapLike()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    val posterModel = rememberResolvedMediaModel(thumbRef, defaultExt = "jpg")
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (posterModel != null) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(posterModel)
-                                    .crossfade(true)
-                                    .size(1080, 1920)
-                                    .build(),
-                                contentDescription = reel.resolvedTitle,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                val posterModel = rememberResolvedMediaModel(thumbRef, defaultExt = "jpg")
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (posterModel != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(posterModel)
+                                .crossfade(false)
+                                .size(960, 1700)
+                                .build(),
+                            contentDescription = reel.resolvedTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (!keepPlayerAlive) {
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
                             contentDescription = null,
                             tint = Color.White.copy(alpha = 0.8f),
                             modifier = Modifier.size(48.dp)
+                        )
+                    } else {
+                        VesperVideoPlayer(
+                            videoUrl = mediaRef,
+                            isActive = isActive,
+                            keepPlayerAlive = true,
+                            playerOwnerTag = "short_${reel.resolvedPostId}",
+                            isMuted = isMuted,
+                            onToggleMute = null,
+                            showControls = false,
+                            cropToFill = true,
+                            allowBackgroundAudio = false,
+                            onWatchMinuteTick = onWatchMinuteTick,
+                            onViewQualified30s = onViewQualified30s,
+                            allowTapToTogglePlayPause = true,
+                            showBottomProgressBar = true,
+                            onDoubleTapCenter = {
+                                val now = System.currentTimeMillis()
+                                if (now - lastDoubleTapMs >= 450L) {
+                                    lastDoubleTapMs = now
+                                    burstTrigger += 1
+                                    if (!isLiked) {
+                                        onDoubleTapLike()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }

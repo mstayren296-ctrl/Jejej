@@ -1,6 +1,9 @@
 package com.example
 
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -58,9 +61,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -158,6 +158,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         FirebaseBootstrap.ensureInitialized(this)
+        enableHighRefreshRate()
         val darkBar = android.graphics.Color.rgb(8, 11, 18)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(darkBar),
@@ -165,6 +166,30 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             VesperUserAppRoot()
+        }
+    }
+
+    private fun enableHighRefreshRate() {
+        runCatching {
+            val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                (getSystemService(WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+            }
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: activeDisplay.supportedModes.maxByOrNull { it.refreshRate }
+                ?: return
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
+                preferredRefreshRate = bestMode.refreshRate
+            }
         }
     }
 }
@@ -451,68 +476,11 @@ private fun VesperMainShell(
                                 onClose = viewModel::closeWatchPost
                             )
                         }
-                        NavigationBar(
-                            containerColor = ObsidianSurface,
-                            contentColor = IvoryText,
-                            tonalElevation = 2.dp,
-                            modifier = Modifier.navigationBarsPadding()
-                        ) {
-                            USER_DESTINATIONS.forEach { dest ->
-                                val selected = !dest.isCreateAction && selectedTab == dest.index
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = {
-                                        if (dest.isCreateAction) {
-                                            showCreatePickerSheet = true
-                                        } else {
-                                            selectedTab = dest.index
-                                        }
-                                    },
-                                    icon = {
-                                        if (dest.isCreateAction) {
-                                            Surface(
-                                                color = YoutubeRed,
-                                                shape = CircleShape,
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Add,
-                                                        contentDescription = dest.label,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Icon(
-                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                contentDescription = dest.label
-                                            )
-                                        }
-                                    },
-                                    label = {
-                                        if (!dest.isCreateAction) {
-                                            Text(
-                                                text = dest.label,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                                ),
-                                                maxLines = 1
-                                            )
-                                        }
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = YoutubeRed,
-                                        selectedTextColor = IvoryText,
-                                        indicatorColor = YoutubeRed.copy(alpha = 0.14f),
-                                        unselectedIconColor = MutedSilver,
-                                        unselectedTextColor = MutedSilver
-                                    ),
-                                    modifier = Modifier.testTag(dest.tag)
-                                )
-                            }
-                        }
+                        VesperYouTubeBottomBar(
+                            selectedTab = selectedTab,
+                            onSelectTab = { index -> selectedTab = index },
+                            onOpenCreate = { showCreatePickerSheet = true }
+                        )
                     }
                 }
             }
@@ -1098,6 +1066,89 @@ private fun VesperMainShell(
 }
 
 @Composable
+private fun VesperYouTubeBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    onOpenCreate: () -> Unit
+) {
+    Surface(
+        color = ObsidianSurface,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            HorizontalDivider(color = GlassBorderSubtle, thickness = 0.6.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                USER_DESTINATIONS.forEach { dest ->
+                    val selected = !dest.isCreateAction && selectedTab == dest.index
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickable {
+                                if (dest.isCreateAction) {
+                                    onOpenCreate()
+                                } else {
+                                    onSelectTab(dest.index)
+                                }
+                            }
+                            .testTag(dest.tag)
+                    ) {
+                        if (dest.isCreateAction) {
+                            Surface(
+                                color = YoutubeRed,
+                                shape = CircleShape,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = dest.label,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = dest.label,
+                                    tint = if (selected) YoutubeRed else MutedSilver,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = dest.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) IvoryText else MutedSilver,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun VesperUserTopBar(
     isOffline: Boolean,
     onOpenSearch: () -> Unit,
@@ -1105,7 +1156,7 @@ private fun VesperUserTopBar(
 ) {
     Surface(
         color = ObsidianSurface,
-        shadowElevation = 2.dp,
+        shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1116,14 +1167,18 @@ private fun VesperUserTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .height(48.dp)
+                    .padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                VesperBrandLogoMark(modifier = Modifier.size(34.dp))
-                Spacer(Modifier.width(10.dp))
+                VesperBrandLogoMark(modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    ),
                     color = IvoryText,
                     maxLines = 1,
                     modifier = Modifier.weight(1f)
@@ -1133,10 +1188,10 @@ private fun VesperUserTopBar(
                         color = AdminAmberColor.copy(alpha = 0.16f),
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(0.8.dp, AdminAmberColor.copy(alpha = 0.45f)),
-                        modifier = Modifier.padding(end = 6.dp)
+                        modifier = Modifier.padding(end = 4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -1144,7 +1199,7 @@ private fun VesperUserTopBar(
                                 imageVector = Icons.Outlined.CloudOff,
                                 contentDescription = "Offline",
                                 tint = AdminAmberColor,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = "Offline",
@@ -1161,7 +1216,8 @@ private fun VesperUserTopBar(
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = "Create",
-                        tint = IvoryText
+                        tint = IvoryText,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 IconButton(
@@ -1171,11 +1227,12 @@ private fun VesperUserTopBar(
                     Icon(
                         imageVector = Icons.Outlined.Search,
                         contentDescription = "Search",
-                        tint = IvoryText
+                        tint = IvoryText,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
-            HorizontalDivider(color = GlassBorderSubtle)
+            HorizontalDivider(color = GlassBorderSubtle, thickness = 0.6.dp)
         }
     }
 }

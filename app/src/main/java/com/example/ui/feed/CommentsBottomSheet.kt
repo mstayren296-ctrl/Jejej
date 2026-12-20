@@ -12,15 +12,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.Block
@@ -108,58 +113,25 @@ fun CommentsBottomSheet(
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var commentDraft by remember { mutableStateOf("") }
-    var attachedUri by remember { mutableStateOf<Uri?>(null) }
-    var attachedType by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<CommentItem?>(null) }
-    var isSending by remember { mutableStateOf(false) }
-    var sendError by remember { mutableStateOf<String?>(null) }
     var selectedSort by remember { mutableStateOf("Top") }
     var showGuidelinesDialog by remember { mutableStateOf(false) }
     var likedCommentKeys by remember { mutableStateOf(setOf<String>()) }
     var dislikedCommentKeys by remember { mutableStateOf(setOf<String>()) }
-
-    val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "image"
-            sendError = null
-        }
-    }
-    val gifPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "gif"
-            sendError = null
-        }
-    }
-    val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "video"
-            sendError = null
-        }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = ObsidianSurface,
         contentColor = IvoryText,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .heightIn(min = 380.dp, max = 620.dp)
+                .heightIn(min = 340.dp, max = 640.dp)
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
         ) {
             val loadedCommentsCount = (commentsState as? UiState.Success)?.data?.size?.toLong() ?: 0L
             val displayCount = maxOf(totalCommentsCountHint, loadedCommentsCount)
@@ -309,11 +281,12 @@ fun CommentsBottomSheet(
                                 verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 items(
-                                    topLevel.ifEmpty { allComments },
-                                    key = { it.id.ifBlank { "${it.userId}_${it.text.hashCode()}_${it.createdAtMillis}" } }
+                                    items = topLevel.ifEmpty { allComments },
+                                    key = { it.id.ifBlank { "${it.userId}_${it.text.hashCode()}_${it.createdAtMillis}" } },
+                                    contentType = { "comment_item" }
                                 ) { item ->
                                     val parentKey = item.id.ifBlank { "${item.userId}_${item.createdAtMillis}" }
-                                    val nestedReplies = remember(repliesByParent, item) {
+                                    val nestedReplies = remember(repliesByParent, parentKey) {
                                         val byExactId = repliesByParent[item.id].orEmpty()
                                         val byTimeKey = repliesByParent["${item.userId}_${item.createdAtMillis}"].orEmpty()
                                         (byExactId + byTimeKey).distinctBy { "${it.userId}_${it.createdAtMillis}_${it.text}" }
@@ -415,187 +388,11 @@ fun CommentsBottomSheet(
                 }
             }
 
-            if (sendError != null) {
-                Text(
-                    text = sendError.orEmpty(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = RubyError,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-            }
-
-            if (attachedUri != null) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    AsyncImage(
-                        model = attachedUri,
-                        contentDescription = "Selected comment attachment",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                    Text(
-                        text = "Attached $attachedType",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MutedSilver,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = {
-                        attachedUri = null
-                        attachedType = ""
-                    }) {
-                        Text("Remove", color = RubyError)
-                    }
-                }
-            }
-
-            replyTarget?.let { target ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(ObsidianElevated)
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = "Replying to @${target.username}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = YoutubeRed
-                    )
-                    IconButton(
-                        onClick = { replyTarget = null }
-                    ) {
-                        Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = MutedSilver, modifier = Modifier.size(16.dp))
-                    }
-                }
-            }
-
-            HorizontalDivider(color = GlassBorder)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                IconButton(
-                    onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    modifier = Modifier.testTag("comment_attach_photo_button")
-                ) {
-                    Icon(Icons.Outlined.Image, contentDescription = "Attach photo", tint = MutedSilver, modifier = Modifier.size(20.dp))
-                }
-                IconButton(
-                    onClick = { gifPicker.launch(arrayOf("image/gif")) },
-                    modifier = Modifier.testTag("comment_attach_gif_button")
-                ) {
-                    Icon(Icons.Outlined.GifBox, contentDescription = "Attach GIF", tint = MutedSilver, modifier = Modifier.size(20.dp))
-                }
-                IconButton(
-                    onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                    modifier = Modifier.testTag("comment_attach_video_button")
-                ) {
-                    Icon(Icons.Outlined.Videocam, contentDescription = "Attach short video", tint = MutedSilver, modifier = Modifier.size(20.dp))
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Surface(
-                    color = ObsidianElevated,
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (commentDraft.isEmpty()) {
-                                Text(
-                                    text = if (replyTarget != null) "Write a reply..." else "Comment...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedSilver
-                                )
-                            }
-                            BasicTextField(
-                                value = commentDraft,
-                                onValueChange = {
-                                    commentDraft = it
-                                    sendError = null
-                                },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = IvoryText),
-                                cursorBrush = SolidColor(IvoryText),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("comment_input_field")
-                            )
-                        }
-                    }
-                }
-
-                val canSend = !isSending && (commentDraft.isNotBlank() || attachedUri != null)
-                IconButton(
-                    enabled = canSend,
-                    onClick = {
-                        val trimmed = commentDraft.trim()
-                        val media = attachedUri
-                        val type = attachedType
-                        val parentId = replyTarget?.let { t ->
-                            t.id.ifBlank { "${t.userId}_${t.createdAtMillis}" }
-                        }.orEmpty()
-                        val replyToName = replyTarget?.username.orEmpty()
-                        if (trimmed.isNotEmpty() || media != null) {
-                            isSending = true
-                            sendError = null
-                            onSendComment(trimmed, media, type, parentId, replyToName) { res ->
-                                isSending = false
-                                res.onSuccess {
-                                    commentDraft = ""
-                                    attachedUri = null
-                                    attachedType = ""
-                                    replyTarget = null
-                                }.onFailure { err ->
-                                    sendError = err.localizedMessage ?: "Failed to post comment."
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (canSend) IvoryText else ObsidianElevated)
-                        .testTag("send_comment_button")
-                ) {
-                    if (isSending) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = ObsidianVoid
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send comment",
-                            tint = if (canSend) ObsidianVoid else MutedSilver,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-            }
+            CommentComposerSection(
+                replyTarget = replyTarget,
+                onClearReplyTarget = { replyTarget = null },
+                onSendComment = onSendComment
+            )
         }
     }
 
@@ -616,6 +413,242 @@ fun CommentsBottomSheet(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CommentComposerSection(
+    replyTarget: CommentItem?,
+    onClearReplyTarget: () -> Unit,
+    onSendComment: (
+        text: String,
+        mediaUri: Uri?,
+        mediaTypeHint: String,
+        parentCommentId: String,
+        replyToUsername: String,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit
+) {
+    var commentDraft by remember { mutableStateOf("") }
+    var attachedUri by remember { mutableStateOf<Uri?>(null) }
+    var attachedType by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var sendError by remember { mutableStateOf<String?>(null) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "image"
+            sendError = null
+        }
+    }
+    val gifPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "gif"
+            sendError = null
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "video"
+            sendError = null
+        }
+    }
+
+    if (sendError != null) {
+        Text(
+            text = sendError.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = RubyError,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+    }
+
+    if (attachedUri != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            AsyncImage(
+                model = attachedUri,
+                contentDescription = "Selected comment attachment",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Text(
+                text = "Attached $attachedType",
+                style = MaterialTheme.typography.labelSmall,
+                color = MutedSilver,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                attachedUri = null
+                attachedType = ""
+            }) {
+                Text("Remove", color = RubyError)
+            }
+        }
+    }
+
+    replyTarget?.let { target ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(ObsidianElevated)
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "Replying to @${target.username}",
+                style = MaterialTheme.typography.labelMedium,
+                color = YoutubeRed
+            )
+            IconButton(
+                onClick = onClearReplyTarget
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = MutedSilver, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+
+    HorizontalDivider(color = GlassBorder)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        IconButton(
+            onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            modifier = Modifier.testTag("comment_attach_photo_button")
+        ) {
+            Icon(Icons.Outlined.Image, contentDescription = "Attach photo", tint = MutedSilver, modifier = Modifier.size(20.dp))
+        }
+        IconButton(
+            onClick = { gifPicker.launch(arrayOf("image/gif")) },
+            modifier = Modifier.testTag("comment_attach_gif_button")
+        ) {
+            Icon(Icons.Outlined.GifBox, contentDescription = "Attach GIF", tint = MutedSilver, modifier = Modifier.size(20.dp))
+        }
+        IconButton(
+            onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+            modifier = Modifier.testTag("comment_attach_video_button")
+        ) {
+            Icon(Icons.Outlined.Videocam, contentDescription = "Attach short video", tint = MutedSilver, modifier = Modifier.size(20.dp))
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            color = ObsidianElevated,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(42.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (commentDraft.isEmpty()) {
+                        Text(
+                            text = if (replyTarget != null) "Write a reply..." else "Comment...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MutedSilver
+                        )
+                    }
+                    BasicTextField(
+                        value = commentDraft,
+                        onValueChange = {
+                            commentDraft = it
+                            sendError = null
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = IvoryText),
+                        cursorBrush = SolidColor(IvoryText),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("comment_input_field")
+                    )
+                }
+            }
+        }
+
+        val canSend = !isSending && (commentDraft.isNotBlank() || attachedUri != null)
+        IconButton(
+            enabled = canSend,
+            onClick = {
+                val trimmed = commentDraft.trim()
+                val media = attachedUri
+                val type = attachedType
+                val parentId = replyTarget?.let { t ->
+                    t.id.ifBlank { "${t.userId}_${t.createdAtMillis}" }
+                }.orEmpty()
+                val replyToName = replyTarget?.username.orEmpty()
+                if (trimmed.isNotEmpty() || media != null) {
+                    isSending = true
+                    sendError = null
+                    onSendComment(trimmed, media, type, parentId, replyToName) { res ->
+                        isSending = false
+                        res.onSuccess {
+                            commentDraft = ""
+                            attachedUri = null
+                            attachedType = ""
+                            onClearReplyTarget()
+                        }.onFailure { err ->
+                            sendError = err.localizedMessage ?: "Failed to post comment."
+                        }
+                    }
+                }
+            },
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("send_comment_button")
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (canSend) IvoryText else ObsidianElevated)
+            ) {
+                if (isSending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = ObsidianVoid
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send comment",
+                        tint = if (canSend) ObsidianVoid else MutedSilver,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -700,21 +733,41 @@ private fun CommentEntryRow(
             }
             if (item.mediaUrl.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
-                val ext = if (item.mediaType == "gif") "gif" else "jpg"
-                val mediaModel = rememberResolvedMediaModel(item.mediaUrl, defaultExt = ext)
                 if (item.mediaType == "video") {
-                    VesperVideoPlayer(
-                        videoUrl = item.mediaUrl,
-                        isActive = false,
-                        isMuted = true,
-                        showControls = true,
-                        cropToFill = true,
-                        modifier = Modifier
-                            .width(190.dp)
-                            .height(114.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
+                    var playInlineVideo by remember(commentKey) { mutableStateOf(false) }
+                    if (playInlineVideo) {
+                        VesperVideoPlayer(
+                            videoUrl = item.mediaUrl,
+                            isActive = true,
+                            isMuted = false,
+                            showControls = true,
+                            cropToFill = true,
+                            modifier = Modifier
+                                .width(190.dp)
+                                .height(114.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .width(190.dp)
+                                .height(114.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ObsidianElevated)
+                                .clickable { playInlineVideo = true }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = "Play video comment",
+                                tint = IvoryText,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
                 } else {
+                    val ext = if (item.mediaType == "gif") "gif" else "jpg"
+                    val mediaModel = rememberResolvedMediaModel(item.mediaUrl, defaultExt = ext)
                     AsyncImage(
                         model = mediaModel,
                         contentDescription = "Comment attachment",

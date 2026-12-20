@@ -28,18 +28,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -130,6 +134,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -145,6 +151,7 @@ import com.example.data.TelegramMediaCache
 import com.example.data.UiState
 import com.example.data.VoiceParticipant
 import com.example.data.rememberResolvedMediaModel
+import com.example.ui.components.ActivePlayerCoordinator
 import com.example.ui.components.AnimatedVoiceOrb
 import com.example.ui.components.FrostedGlassCard
 import com.example.ui.components.LuxuryEmptyStateCard
@@ -680,43 +687,12 @@ private fun GroupRoomDetailView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var messageDraft by remember { mutableStateOf("") }
-    var attachedUri by remember { mutableStateOf<Uri?>(null) }
-    var attachedType by remember { mutableStateOf("") }
-    var isSending by remember { mutableStateOf(false) }
-    var sendError by remember { mutableStateOf<String?>(null) }
     var micPermissionError by remember { mutableStateOf<String?>(null) }
     var pendingPermissionAction by remember { mutableStateOf<String?>(null) }
     var useFrontCamera by remember { mutableStateOf(true) }
     var showCallChatMode by remember(group.id, isVoiceJoinedHere) { mutableStateOf(false) }
     var showStickerPicker by remember { mutableStateOf(false) }
-    var showAttachmentTray by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
-
-    val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "image"
-        }
-    }
-    val gifPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "gif"
-        }
-    }
-    val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            attachedUri = uri
-            attachedType = "video"
-        }
-    }
 
     LaunchedEffect(isRecordingVoiceNote) {
         if (isRecordingVoiceNote) {
@@ -828,16 +804,6 @@ private fun GroupRoomDetailView(
         }
     }
 
-    // Live typing indicator broadcast: clear automatically after 3.5s idle or leaving room
-    LaunchedEffect(group.id, messageDraft) {
-        if (messageDraft.isNotBlank()) {
-            onSetTyping(true)
-            delay(3_500L)
-            onSetTyping(false)
-        } else {
-            onSetTyping(false)
-        }
-    }
     DisposableEffect(group.id) {
         onDispose { onSetTyping(false) }
     }
@@ -865,16 +831,19 @@ private fun GroupRoomDetailView(
         modifier = modifier
             .fillMaxSize()
             .background(DiscordChatBg)
-            .imePadding()
     ) {
-        // Discord-style Dark Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(DiscordHeaderBg)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Discord-style Dark Header pinned cleanly below system status bar
+        Surface(
+            color = DiscordHeaderBg,
+            modifier = Modifier.fillMaxWidth()
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             IconButton(
                 onClick = onBack,
                 modifier = Modifier.testTag("group_back_button")
@@ -988,6 +957,7 @@ private fun GroupRoomDetailView(
                         )
                     }
                 }
+            }
             }
         }
         HorizontalDivider(color = DiscordDividerColor, thickness = 1.dp)
@@ -1238,13 +1208,97 @@ private fun GroupRoomDetailView(
             }
         }
 
-        // Attachment Preview Chip
+        GroupChatComposerBar(
+            groupId = group.id,
+            channelSlug = channelSlug,
+            nameSticker = nameSticker,
+            typingUsers = typingUsers,
+            isRecordingVoiceNote = isRecordingVoiceNote,
+            onOpenStickerPicker = { showStickerPicker = true },
+            onSetTyping = onSetTyping,
+            onSendText = onSendText,
+            onToggleVoiceNote = {
+                if (isRecordingVoiceNote) {
+                    onStopAndSendVoiceNote()
+                } else {
+                    ensureMicPermissionThen("voice_note") { onStartVoiceNote() }
+                }
+            }
+        )
+        }
+    }
+}
+
+@Composable
+private fun GroupChatComposerBar(
+    groupId: String,
+    channelSlug: String,
+    nameSticker: String,
+    typingUsers: List<String>,
+    isRecordingVoiceNote: Boolean,
+    onOpenStickerPicker: () -> Unit,
+    onSetTyping: (Boolean) -> Unit,
+    onSendText: (String, Uri?, String, (Result<Unit>) -> Unit) -> Unit,
+    onToggleVoiceNote: () -> Unit
+) {
+    val context = LocalContext.current
+    var messageDraft by remember(groupId) { mutableStateOf("") }
+    var attachedUri by remember(groupId) { mutableStateOf<Uri?>(null) }
+    var attachedType by remember(groupId) { mutableStateOf("") }
+    var isSending by remember(groupId) { mutableStateOf(false) }
+    var sendError by remember(groupId) { mutableStateOf<String?>(null) }
+    var showAttachmentTray by remember(groupId) { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "image"
+        }
+    }
+    val gifPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "gif"
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            attachedUri = uri
+            attachedType = "video"
+        }
+    }
+
+    LaunchedEffect(groupId, messageDraft) {
+        if (messageDraft.isNotBlank()) {
+            onSetTyping(true)
+            delay(3_500L)
+            onSetTyping(false)
+        } else {
+            onSetTyping(false)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(DiscordChatBg)
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            .padding(horizontal = 12.dp)
+            .padding(top = 4.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         AnimatedVisibility(visible = !sendError.isNullOrBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                    .padding(vertical = 2.dp)
             ) {
                 Text(
                     text = sendError.orEmpty(),
@@ -1282,7 +1336,7 @@ private fun GroupRoomDetailView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .padding(vertical = 4.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1346,238 +1400,221 @@ private fun GroupRoomDetailView(
             }
         }
 
-        // Discord-style Bottom Composer Bar + Expandable Media Tray + Typing Animation Below
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(DiscordChatBg)
-                .padding(horizontal = 12.dp)
-                .padding(top = 4.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            AnimatedVisibility(visible = showAttachmentTray) {
-                Surface(
-                    color = DiscordHeaderBg,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    showAttachmentTray = false
-                                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("lounge_attach_photo_button")
-                        ) {
-                            Icon(Icons.Outlined.Image, contentDescription = "Send photo", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
-                            Text("Photo", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    showAttachmentTray = false
-                                    gifPicker.launch(arrayOf("image/gif"))
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("lounge_attach_gif_button")
-                        ) {
-                            Icon(Icons.Outlined.GifBox, contentDescription = "Send GIF", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
-                            Text("GIF", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    showAttachmentTray = false
-                                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                                .testTag("lounge_attach_video_button")
-                        ) {
-                            Icon(Icons.Outlined.Videocam, contentDescription = "Send short video", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
-                            Text("Video", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    showAttachmentTray = false
-                                    showStickerPicker = true
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(nameSticker.ifBlank { "✨" }, fontSize = 19.sp)
-                            Text("Sticker", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
-                        }
-                    }
-                }
-            }
-
-            // Rounded pill bar: (+)  Message #channel   [Mic] [Send]
+        AnimatedVisibility(visible = showAttachmentTray) {
             Surface(
-                color = DiscordComposerBg,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                color = DiscordHeaderBg,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = { showAttachmentTray = !showAttachmentTray },
-                        modifier = Modifier.testTag("group_composer_plus_button")
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .background(if (showAttachmentTray) DiscordNameWhite else DiscordTypingColor)
-                        ) {
-                            Icon(
-                                imageVector = if (showAttachmentTray) Icons.Filled.Close else Icons.Filled.Add,
-                                contentDescription = "Attach media",
-                                tint = DiscordChatBg,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(vertical = 12.dp)
-                    ) {
-                        if (messageDraft.isEmpty()) {
-                            Text(
-                                text = "Message #$channelSlug",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = DiscordMutedMeta,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = messageDraft,
-                            onValueChange = { messageDraft = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = DiscordTextPrimary),
-                            cursorBrush = SolidColor(DiscordNameWhite),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("group_message_input")
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            if (isRecordingVoiceNote) {
-                                onStopAndSendVoiceNote()
-                            } else {
-                                ensureMicPermissionThen("voice_note") { onStartVoiceNote() }
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachmentTray = false
+                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             }
-                        },
-                        modifier = Modifier.testTag("group_voice_note_button")
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("lounge_attach_photo_button")
+                    ) {
+                        Icon(Icons.Outlined.Image, contentDescription = "Send photo", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
+                        Text("Photo", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachmentTray = false
+                                gifPicker.launch(arrayOf("image/gif"))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("lounge_attach_gif_button")
+                    ) {
+                        Icon(Icons.Outlined.GifBox, contentDescription = "Send GIF", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
+                        Text("GIF", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachmentTray = false
+                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("lounge_attach_video_button")
+                    ) {
+                        Icon(Icons.Outlined.Videocam, contentDescription = "Send short video", tint = DiscordTextPrimary, modifier = Modifier.size(22.dp))
+                        Text("Video", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachmentTray = false
+                                onOpenStickerPicker()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(nameSticker.ifBlank { "✨" }, fontSize = 19.sp)
+                        Text("Sticker", style = MaterialTheme.typography.labelSmall, color = DiscordMutedMeta)
+                    }
+                }
+            }
+        }
+
+        // Rounded pill bar: (+)  Message #channel   [Mic] [Send]
+        Surface(
+            color = DiscordComposerBg,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { showAttachmentTray = !showAttachmentTray },
+                    modifier = Modifier.testTag("group_composer_plus_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(if (showAttachmentTray) DiscordNameWhite else DiscordTypingColor)
                     ) {
                         Icon(
-                            imageVector = if (isRecordingVoiceNote) Icons.Filled.Stop else Icons.Filled.Mic,
-                            contentDescription = "Record voice message",
-                            tint = if (isRecordingVoiceNote) YoutubeRed else DiscordTypingColor,
-                            modifier = Modifier.size(21.dp)
+                            imageVector = if (showAttachmentTray) Icons.Filled.Close else Icons.Filled.Add,
+                            contentDescription = "Attach media",
+                            tint = DiscordChatBg,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
+                }
 
-                    val canSend = !isSending && (messageDraft.isNotBlank() || attachedUri != null)
-                    IconButton(
-                        enabled = canSend,
-                        onClick = {
-                            val txt = messageDraft.trim()
-                            val media = attachedUri
-                            val type = attachedType
-                            if (txt.isNotEmpty() || media != null) {
-                                isSending = true
-                                sendError = null
-                                onSetTyping(false)
-                                onSendText(txt, media, type) { res ->
-                                    isSending = false
-                                    if (res.isSuccess) {
-                                        messageDraft = ""
-                                        attachedUri = null
-                                        attachedType = ""
-                                        sendError = null
-                                        showAttachmentTray = false
-                                    } else {
-                                        sendError = res.exceptionOrNull()?.localizedMessage ?: "Failed to upload media. Please try again."
-                                    }
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 12.dp)
+                ) {
+                    if (messageDraft.isEmpty()) {
+                        Text(
+                            text = "Message #$channelSlug",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DiscordMutedMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = messageDraft,
+                        onValueChange = { messageDraft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = DiscordTextPrimary),
+                        cursorBrush = SolidColor(DiscordNameWhite),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("group_message_input")
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleVoiceNote,
+                    modifier = Modifier.testTag("group_voice_note_button")
+                ) {
+                    Icon(
+                        imageVector = if (isRecordingVoiceNote) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = "Record voice message",
+                        tint = if (isRecordingVoiceNote) YoutubeRed else DiscordTypingColor,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                val canSend = !isSending && (messageDraft.isNotBlank() || attachedUri != null)
+                IconButton(
+                    enabled = canSend,
+                    onClick = {
+                        val txt = messageDraft.trim()
+                        val media = attachedUri
+                        val type = attachedType
+                        if (txt.isNotEmpty() || media != null) {
+                            isSending = true
+                            sendError = null
+                            onSetTyping(false)
+                            onSendText(txt, media, type) { res ->
+                                isSending = false
+                                if (res.isSuccess) {
+                                    messageDraft = ""
+                                    attachedUri = null
+                                    attachedType = ""
+                                    sendError = null
+                                    showAttachmentTray = false
+                                } else {
+                                    sendError = res.exceptionOrNull()?.localizedMessage ?: "Failed to upload media. Please try again."
                                 }
                             }
-                        },
-                        modifier = Modifier.testTag("group_send_message_button")
+                        }
+                    },
+                    modifier = Modifier.testTag("group_send_message_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (canSend || isSending) DiscordAccentBlurple
+                                else Color.White.copy(alpha = 0.08f)
+                            )
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (canSend || isSending) DiscordAccentBlurple
-                                    else Color.White.copy(alpha = 0.08f)
-                                )
-                        ) {
-                            if (isSending) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send message",
-                                    tint = if (canSend) Color.White else DiscordMutedMeta,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send message",
+                                tint = if (canSend) Color.White else DiscordMutedMeta,
+                                modifier = Modifier.size(17.dp)
+                            )
                         }
                     }
                 }
             }
-
-            // Live Typing Animation Indicator directly BELOW the composer (matching Discord)
-            DiscordTypingIndicatorBar(
-                typingUsers = typingUsers,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 20.dp)
-                    .padding(horizontal = 6.dp)
-            )
         }
+
+        // Live Typing Animation Indicator directly BELOW the composer (matching Discord)
+        DiscordTypingIndicatorBar(
+            typingUsers = typingUsers,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 20.dp)
+                .padding(horizontal = 6.dp)
+        )
     }
-}
 }
 
 private fun formatDiscordTimestamp(timestamp: Timestamp?): String {
@@ -2236,10 +2273,19 @@ private fun VoiceNoteInlinePlayer(
         if (activeAudioUri.isNullOrBlank()) {
             null
         } else {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(activeAudioUri))
-                prepare()
-            }
+            ExoPlayer.Builder(context)
+                .setAudioAttributes(
+                    Media3AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                        .build(),
+                    true
+                )
+                .build()
+                .apply {
+                    setMediaItem(MediaItem.fromUri(activeAudioUri))
+                    prepare()
+                }
         }
     }
 
@@ -2278,6 +2324,7 @@ private fun VoiceNoteInlinePlayer(
                     p.pause()
                     isPlaying = false
                 } else {
+                    ActivePlayerCoordinator.stopAllExcept()
                     p.play()
                     isPlaying = true
                 }

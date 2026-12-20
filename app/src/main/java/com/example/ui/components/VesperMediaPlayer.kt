@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -65,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -263,10 +267,10 @@ fun VesperVideoPlayer(
 
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    2_500,  // minBufferMs
-                    12_000, // maxBufferMs
-                    400,    // bufferForPlaybackMs (fast start)
-                    900     // bufferForPlaybackAfterRebufferMs
+                    1_500,  // minBufferMs
+                    10_000, // maxBufferMs
+                    250,    // bufferForPlaybackMs (fast start)
+                    600     // bufferForPlaybackAfterRebufferMs
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
@@ -467,11 +471,17 @@ fun VesperVideoPlayer(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             ActivePlayerCoordinator.releaseIfMatches(player)
-            runCatching {
-                player?.playWhenReady = false
-                player?.pause()
-                player?.stop()
-                player?.release()
+            if (player != null) {
+                runCatching {
+                    player.playWhenReady = false
+                    player.pause()
+                }
+                Handler(Looper.getMainLooper()).post {
+                    runCatching {
+                        player.stop()
+                        player.release()
+                    }
+                }
             }
         }
     }
@@ -481,7 +491,10 @@ fun VesperVideoPlayer(
         if (words.isEmpty()) emptyList()
         else words.chunked(8).map { it.joinToString(" ") }
     }
-    val activeCaptionLine = remember(captionChunks, currentPosMs) {
+    val activeCaptionLine = remember(
+        captionChunks,
+        if (showCaptions && captionChunks.isNotEmpty()) currentPosMs else 0L
+    ) {
         if (captionChunks.isEmpty()) ""
         else captionChunks[((currentPosMs / 4000L).toInt()).coerceIn(0, captionChunks.lastIndex)]
     }
@@ -1064,25 +1077,24 @@ fun VesperVideoPlayer(
         }
 
         if (showBottomProgressBar) {
-            val fraction = if (durationMs > 0L) {
-                (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            Box(
+            val trackColor = Color.White.copy(alpha = 0.28f)
+            Spacer(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .height(2.dp)
-                    .background(Color.White.copy(alpha = 0.28f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(fraction)
-                        .height(2.dp)
-                        .background(YoutubeRed)
-                )
-            }
+                    .drawBehind {
+                        drawRect(color = trackColor)
+                        val dur = durationMs
+                        val frac = if (dur > 0L) (currentPosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                        if (frac > 0f) {
+                            drawRect(
+                                color = YoutubeRed,
+                                size = Size(width = size.width * frac, height = size.height)
+                            )
+                        }
+                    }
+            )
         }
     }
 }
