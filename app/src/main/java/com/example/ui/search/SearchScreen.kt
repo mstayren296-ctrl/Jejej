@@ -530,9 +530,20 @@ fun CreatorChannelDialog(
             ShortsSortOrder.OLDEST -> shortsList.sortedBy { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
         }
     }
+    var videosSortOrder by remember { mutableStateOf(ShortsSortOrder.LATEST) }
     val longVideos = remember(allChannelPosts) { allChannelPosts.filter { it.isLongVideo } }
+    val channelVideos = remember(allChannelPosts, longVideos) {
+        if (longVideos.isNotEmpty()) longVideos else allChannelPosts.filter { it.resolvedMediaType == "video" }
+    }
+    val sortedVideos = remember(channelVideos, videosSortOrder) {
+        when (videosSortOrder) {
+            ShortsSortOrder.LATEST -> channelVideos.sortedByDescending { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
+            ShortsSortOrder.POPULAR -> channelVideos.sortedByDescending { it.viewsCount }
+            ShortsSortOrder.OLDEST -> channelVideos.sortedBy { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
+        }
+    }
     val bannerPosts = remember(allChannelPosts) { allChannelPosts.filter { it.isBannerPost } }
-    val totalVideoCount = longVideos.size + shortsList.size
+    val totalVideoCount = remember(allChannelPosts) { allChannelPosts.count { it.resolvedMediaType == "video" } }
     val displayChannelName = creator.fullName.ifBlank { creator.username.ifBlank { "Creator" } }
     val displayHandle = creator.username.ifBlank { "creator" }
 
@@ -963,7 +974,8 @@ fun CreatorChannelDialog(
                                                 }
                                             }
                                         }
-                                        if (longVideos.isNotEmpty()) {
+                                        val homeVideos = if (longVideos.isNotEmpty()) longVideos else allChannelPosts.filter { it.resolvedMediaType == "video" }
+                                        if (homeVideos.isNotEmpty()) {
                                             item(key = "channel_home_videos_label") {
                                                 Text(
                                                     text = "Videos",
@@ -972,7 +984,7 @@ fun CreatorChannelDialog(
                                                     modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp)
                                                 )
                                             }
-                                            items(longVideos, key = { "ch_home_v_${it.resolvedPostId}" }) { post ->
+                                            items(homeVideos, key = { "ch_home_v_${it.resolvedPostId}" }) { post ->
                                                 YouTubeVideoRow(
                                                     post = post,
                                                     onClick = {
@@ -1008,7 +1020,7 @@ fun CreatorChannelDialog(
                                     }
                                 }
                                 ChannelTab.VIDEOS -> {
-                                    if (longVideos.isEmpty()) {
+                                    if (channelVideos.isEmpty()) {
                                         item(key = "channel_empty_videos") {
                                             Text(
                                                 text = "No videos uploaded yet.",
@@ -1018,7 +1030,13 @@ fun CreatorChannelDialog(
                                             )
                                         }
                                     } else {
-                                        items(longVideos, key = { it.resolvedPostId }) { post ->
+                                        item(key = "ch_videos_subchips") {
+                                            YouTubeSubChipsRow(
+                                                selectedSort = videosSortOrder,
+                                                onSelectSort = { videosSortOrder = it }
+                                            )
+                                        }
+                                        items(sortedVideos, key = { it.resolvedPostId }) { post ->
                                             YouTubeVideoRow(
                                                 post = post,
                                                 onClick = {

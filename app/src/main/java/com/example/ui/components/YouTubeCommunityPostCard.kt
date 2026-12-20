@@ -1085,25 +1085,24 @@ fun YouTubeSubChipsRow(
                 ShortsSortOrder.OLDEST -> "Oldest"
             }
             Surface(
-                color = if (isSelected) Color(0xFF0F0F12) else ObsidianElevated,
-                shape = RoundedCornerShape(10.dp),
-                border = if (isSelected) BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)) else null,
+                color = if (isSelected) IvoryText else ObsidianElevated,
+                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable { onSelectSort(order) }
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 15.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp)
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         ),
-                        color = if (isSelected) Color.White else IvoryText
+                        color = if (isSelected) ObsidianVoid else IvoryText
                     )
                 }
             }

@@ -154,15 +154,19 @@ fun FeedScreen(
         }
     }
 
-    // YouTube Home Feed order: 16:9 Long Video / Community Post first at top, followed by horizontal Shorts carousel.
+    // YouTube Home Feed order: Long Video / Community Post first at top, followed by horizontal Shorts carousel.
+    // If longFormVideos is empty (e.g. user only uploaded vertical videos/shorts), fallback to all filteredPosts so Home is NEVER empty!
     val shortVideos = remember(filteredPosts) {
         filteredPosts.filter { it.isShortVideo }
     }
     val longFormVideos = remember(filteredPosts) {
         filteredPosts.filter { it.isLongVideo || it.isPhotoPost }
     }
-    val pagedVideos = remember(longFormVideos, visibleVideoCount) {
-        longFormVideos.take(visibleVideoCount)
+    val feedVideos = remember(longFormVideos, filteredPosts) {
+        if (longFormVideos.isNotEmpty()) longFormVideos else filteredPosts
+    }
+    val pagedVideos = remember(feedVideos, visibleVideoCount) {
+        feedVideos.take(visibleVideoCount)
     }
     val firstVideo = pagedVideos.firstOrNull()
     val remainingVideos = remember(pagedVideos) { pagedVideos.drop(1) }
@@ -200,17 +204,20 @@ fun FeedScreen(
         }
     }
 
-    // Preload ONLY first 3s of the single next video when user focuses a position
-    LaunchedEffect(focusedPostIndex, pagedVideos.size) {
-        if (focusedPostIndex >= 0 && pagedVideos.isNotEmpty()) {
-            onPrebufferAround(pagedVideos, focusedPostIndex)
+    // Preload ONLY when user pauses/settles on a video (zero prebuffering during active scroll flinging)
+    LaunchedEffect(focusedPostIndex, pagedVideos.size, listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress && focusedPostIndex >= 0 && pagedVideos.isNotEmpty()) {
+            kotlinx.coroutines.delay(300L)
+            if (!listState.isScrollInProgress) {
+                onPrebufferAround(pagedVideos, focusedPostIndex)
+            }
         }
     }
 
     // Lag-free pagination: advance 5 items at a time locally & request next backend page
-    LaunchedEffect(isNearBottom, pagedVideos.size, longFormVideos.size, hasMorePosts, isLoadingMorePosts) {
+    LaunchedEffect(isNearBottom, pagedVideos.size, feedVideos.size, hasMorePosts, isLoadingMorePosts) {
         if (isNearBottom && pagedVideos.isNotEmpty()) {
-            if (visibleVideoCount < longFormVideos.size) {
+            if (visibleVideoCount < feedVideos.size) {
                 visibleVideoCount += UI_PAGE_STEP
             } else if (hasMorePosts && !isLoadingMorePosts) {
                 onLoadMorePosts()

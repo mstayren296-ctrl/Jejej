@@ -237,9 +237,20 @@ fun ProfileScreen(
             ShortsSortOrder.OLDEST -> shortsPosts.sortedBy { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
         }
     }
+    var videosSortOrder by remember { mutableStateOf(ShortsSortOrder.LATEST) }
     val longVideoPosts = remember(userPosts) { userPosts.filter { it.isLongVideo } }
+    val channelVideos = remember(userPosts, longVideoPosts) {
+        if (longVideoPosts.isNotEmpty()) longVideoPosts else userPosts.filter { it.resolvedMediaType == "video" }
+    }
+    val sortedVideos = remember(channelVideos, videosSortOrder) {
+        when (videosSortOrder) {
+            ShortsSortOrder.LATEST -> channelVideos.sortedByDescending { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
+            ShortsSortOrder.POPULAR -> channelVideos.sortedByDescending { it.viewsCount }
+            ShortsSortOrder.OLDEST -> channelVideos.sortedBy { (it.createdAt ?: it.timestamp)?.toDate()?.time ?: 0L }
+        }
+    }
     val bannerPosts = remember(userPosts) { userPosts.filter { it.isBannerPost } }
-    val totalVideoUploads = longVideoPosts.size + shortsPosts.size
+    val totalVideoUploads = remember(userPosts) { userPosts.count { it.resolvedMediaType == "video" } }
     val totalViewsAgg = remember(userPosts, userProfile) {
         maxOf(userProfile?.totalViews ?: 0L, userPosts.sumOf { it.viewsCount })
     }
@@ -724,7 +735,8 @@ fun ProfileScreen(
                                 }
                             }
 
-                            if (longVideoPosts.isNotEmpty()) {
+                            val homeVideos = if (longVideoPosts.isNotEmpty()) longVideoPosts else userPosts.filter { it.resolvedMediaType == "video" }
+                            if (homeVideos.isNotEmpty()) {
                                 item(key = "profile_home_videos_header") {
                                     Text(
                                         text = "Videos",
@@ -735,7 +747,7 @@ fun ProfileScreen(
                                             .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
                                     )
                                 }
-                                items(longVideoPosts, key = { "home_vid_${it.resolvedPostId}" }) { post ->
+                                items(homeVideos, key = { "home_vid_${it.resolvedPostId}" }) { post ->
                                     YouTubeVideoRow(
                                         post = post,
                                         onClick = { onOpenWatchPost(post) },
@@ -814,15 +826,21 @@ fun ProfileScreen(
                     }
 
                     ProfileTab.VIDEOS -> {
-                        if (longVideoPosts.isEmpty()) {
+                        if (channelVideos.isEmpty()) {
                             item(key = "empty_videos_tab") {
                                 YouTubeEmptyChannelState(
-                                    message = "No videos yet. Upload 16:9 widescreen videos.",
+                                    message = "No videos yet. Upload videos to showcase on your channel.",
                                     onUploadClick = onOpenUpload
                                 )
                             }
                         } else {
-                            items(longVideoPosts, key = { "vid_tab_${it.resolvedPostId}" }) { post ->
+                            item(key = "videos_sort_subchips") {
+                                YouTubeSubChipsRow(
+                                    selectedSort = videosSortOrder,
+                                    onSelectSort = { videosSortOrder = it }
+                                )
+                            }
+                            items(sortedVideos, key = { "vid_tab_${it.resolvedPostId}" }) { post ->
                                 YouTubeVideoRow(
                                     post = post,
                                     onClick = { onOpenWatchPost(post) },

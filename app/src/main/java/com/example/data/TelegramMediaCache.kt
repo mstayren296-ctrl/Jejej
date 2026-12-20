@@ -45,6 +45,8 @@ class TelegramMediaCache private constructor(context: Context) {
     private val fileCacheDir = File(appContext.cacheDir, "vesper_tg_files").apply { mkdirs() }
     private val fileMutexes = ConcurrentHashMap<String, Mutex>()
     private val prebufferedKeys = ConcurrentHashMap.newKeySet<String>()
+    private val instantModelCache = android.util.LruCache<String, Any>(500)
+    private val knownFileKeyMap = ConcurrentHashMap<String, File>()
 
     private val downloadClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
@@ -69,24 +71,48 @@ class TelegramMediaCache private constructor(context: Context) {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
 
+    fun getInstantCachedModel(rawRef: String): Any? {
+        val trimmed = rawRef.trim()
+        if (trimmed.isBlank()) return null
+        if (!TelegramMediaRefs.isTelegramRef(trimmed)) return trimmed
+
+        instantModelCache.get(trimmed)?.let { return it }
+        val fileId = TelegramMediaRefs.extractFileId(trimmed) ?: return null
+        if (fileId.startsWith("local_upload_")) return null
+        val safeKey = sha256Hex(fileId)
+
+        val known = knownFileKeyMap[safeKey]
+        if (known != null && known.exists() && known.length() > 0L) {
+            instantModelCache.put(trimmed, known)
+            return known
+        }
+        return null
+    }
+
     suspend fun resolveCachedFileModel(rawRef: String, defaultExt: String = "bin"): Any? {
         val trimmed = rawRef.trim()
         if (trimmed.isBlank()) return null
 
         val fileId = TelegramMediaRefs.extractFileId(trimmed) ?: return trimmed
         if (fileId.startsWith("local_upload_")) return null
+
+        instantModelCache.get(trimmed)?.let { return it }
+
         val safeKey = sha256Hex(fileId)
         val cachedExisting = findExistingCachedFile(safeKey)
         if (cachedExisting != null) {
             cachedExisting.setLastModified(System.currentTimeMillis())
+            instantModelCache.put(trimmed, cachedExisting)
             return cachedExisting
         }
 
         val mutex = fileMutexes.getOrPut(safeKey) { Mutex() }
         return mutex.withLock {
+            instantModelCache.get(trimmed)?.let { return@withLock it }
             val recheck = findExistingCachedFile(safeKey)
             if (recheck != null) {
                 recheck.setLastModified(System.currentTimeMillis())
+                instantModelCache.put(trimmed, recheck)
                 return@withLock recheck
             }
 
@@ -120,10 +146,13 @@ class TelegramMediaCache private constructor(context: Context) {
                 }.getOrDefault(false)
 
                 if (downloaded) {
+                    knownFileKeyMap[safeKey] = targetFile
+                    instantModelCache.put(trimmed, targetFile)
                     trimFileCacheIfNeeded()
                     targetFile
                 } else {
                     tempFile.delete()
+                    instantModelCache.put(trimmed, freshUrl)
                     freshUrl
                 }
             }
@@ -272,10 +301,19 @@ class TelegramMediaCache private constructor(context: Context) {
         }
     }
 
-    private fun findExistingCachedFile(safeKey: String): File? =
-        fileCacheDir.listFiles { f ->
+    private fun findExistingCachedFile(safeKey: String): File? {
+        val known = knownFileKeyMap[safeKey]
+        if (known != null && known.exists() && known.length() > 0L) {
+            return known
+        }
+        val found = fileCacheDir.listFiles { f ->
             f.isFile && f.name.startsWith("$safeKey.") && !f.name.endsWith(".tmp") && f.length() > 0L
         }?.firstOrNull()
+        if (found != null) {
+            knownFileKeyMap[safeKey] = found
+        }
+        return found
+    }
 
     private fun trimFileCacheIfNeeded() {
         val files = fileCacheDir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
@@ -316,15 +354,23 @@ fun rememberResolvedMediaModel(rawRef: String, defaultExt: String = "jpg"): Any?
     val context = LocalContext.current
     val trimmed = rawRef.trim()
     val isTelegram = remember(trimmed) { TelegramMediaRefs.isTelegramRef(trimmed) }
+    val cache = remember(context) { TelegramMediaCache.getInstance(context) }
     var model by remember(trimmed) {
-        mutableStateOf<Any?>(if (isTelegram) null else trimmed.ifBlank { null })
+        mutableStateOf<Any?>(
+            if (isTelegram) {
+                cache.getInstantCachedModel(trimmed)
+            } else {
+                trimmed.ifBlank { null }
+            }
+        )
     }
 
     LaunchedEffect(trimmed) {
         if (trimmed.isBlank()) {
             model = null
         } else if (isTelegram) {
-            model = TelegramMediaCache.getInstance(context).resolveCachedFileModel(trimmed, defaultExt)
+            val resolved = cache.resolveCachedFileModel(trimmed, defaultExt)
+            model = resolved
         } else {
             model = trimmed
         }
