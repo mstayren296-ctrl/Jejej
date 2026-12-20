@@ -84,14 +84,14 @@ jobs:
 
       - name: Prepare Release APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VesperAdmin-debug.apk
-          ls -lh app/build/outputs/apk/debug/VesperAdmin-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Vesper-debug.apk
+          ls -lh app/build/outputs/apk/debug/Vesper-debug.apk
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vesper-admin-debug-apk
-          path: app/build/outputs/apk/debug/VesperAdmin-debug.apk
+          name: vesper-debug-apk
+          path: app/build/outputs/apk/debug/Vesper-debug.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Releases
@@ -102,10 +102,10 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Automated Android APK build from commit `${{ github.sha }}` (branch `${{ github.ref_name }}`).
-            Download **VesperAdmin-debug.apk** below to install on Android.
+            Download **Vesper-debug.apk** below to install on Android.
           generate_release_notes: true
           make_latest: "true"
           fail_on_unmatched_files: true
-          files: app/build/outputs/apk/debug/VesperAdmin-debug.apk
+          files: app/build/outputs/apk/debug/Vesper-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1470,32 +1470,34 @@ private fun ChannelSettingsDialog(
                     Icon(Icons.Outlined.Gavel, contentDescription = null, tint = IvoryText, modifier = Modifier.size(20.dp))
                     Text("Terms & Community Guidelines", style = MaterialTheme.typography.bodyMedium, color = IvoryText)
                 }
-                HorizontalDivider(color = GlassBorderSubtle)
-                Surface(
-                    color = RubyError.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, RubyError.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isWipingData, onClick = onRequestWipeAllUsersVideos)
-                        .testTag("wipe_all_videos_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                if (isAdmin) {
+                    HorizontalDivider(color = GlassBorderSubtle)
+                    Surface(
+                        color = RubyError.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, RubyError.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !isWipingData, onClick = onRequestWipeAllUsersVideos)
+                            .testTag("wipe_all_videos_button")
                     ) {
-                        if (isWipingData) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = RubyError)
-                        } else {
-                            Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = RubyError, modifier = Modifier.size(20.dp))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isWipingData) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = RubyError)
+                            } else {
+                                Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = RubyError, modifier = Modifier.size(20.dp))
+                            }
+                            Text(
+                                text = if (isWipingData) "Wiping all data..." else "Reset & Wipe All Users' Videos",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = RubyError
+                            )
                         }
-                        Text(
-                            text = if (isWipingData) "Wiping all data..." else "Reset & Wipe All Users' Videos",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = RubyError
-                        )
                     }
                 }
                 Row(

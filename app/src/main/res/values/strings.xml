@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Vesper Admin</string>
-    <string name="brand_tagline">Super Admin Command Center</string>
+    <string name="app_name">Vesper</string>
+    <string name="brand_tagline">Social Video &amp; Live Lounge</string>
     <string name="admin_signin_title">Vesper Admin</string>
     <string name="admin_signin_subtitle">Authorized administrators only. Manage users, followers, reports, locked groups, and all 92 platform controls live.</string>
     <string name="auth_email_label">Admin Email</string>
