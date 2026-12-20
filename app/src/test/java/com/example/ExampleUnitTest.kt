@@ -10,6 +10,7 @@ import com.example.data.VIEW_QUALIFIED_THRESHOLD_MS
 import com.example.data.formatYouTubeCount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -494,21 +495,22 @@ class ExampleUnitTest {
     @Test
     fun likeDebounceGate_preventsRapidTapsAndHoldsOptimisticLock() {
         val gate = com.example.data.LikeDebounceGate(cooldownMs = 500L)
-        assertTrue(gate.tryAcquire("short_1", nowMs = 1_000L))
+        val firstToken = gate.tryAcquire("short_1", nowMs = 1_000L)
+        assertNotNull(firstToken)
         assertTrue(gate.isOptimisticStateLocked("short_1", nowMs = 1_050L))
-        // Rapid tap while in-flight and within 500ms must be rejected
-        assertFalse(gate.tryAcquire("short_1", nowMs = 1_100L))
+        // Rapid tap within 500ms cooldown must be rejected
+        assertNull(gate.tryAcquire("short_1", nowMs = 1_100L))
 
-        gate.release("short_1", nowMs = 1_200L)
+        gate.release("short_1", token = firstToken!!, nowMs = 1_200L)
         // Within 500ms cooldown from initial tap (1000..1499), still blocked
-        assertFalse(gate.tryAcquire("short_1", nowMs = 1_350L))
+        assertNull(gate.tryAcquire("short_1", nowMs = 1_350L))
         // Still locked briefly to ignore stale Firebase snapshot echo
         assertTrue(gate.isOptimisticStateLocked("short_1", nowMs = 1_400L))
 
         // After cooldown (500ms) and after release, a new tap succeeds
-        assertTrue(gate.tryAcquire("short_1", nowMs = 1_600L))
+        assertNotNull(gate.tryAcquire("short_1", nowMs = 1_600L))
         // Independent post IDs do not block one another
-        assertTrue(gate.tryAcquire("short_2", nowMs = 1_600L))
+        assertNotNull(gate.tryAcquire("short_2", nowMs = 1_600L))
     }
 
     @Test
@@ -577,9 +579,10 @@ class ExampleUnitTest {
     @Test
     fun likeDebounceGate_holdsOptimisticLockForExtendedSnapshotWindow() {
         val gate = com.example.data.LikeDebounceGate(cooldownMs = 700L)
-        assertTrue(gate.tryAcquire("vid_99", nowMs = 10_000L))
-        gate.release("vid_99", nowMs = 10_200L)
-        // Optimistic lock holds for 2.5s post-release to block stale server snapshot flicker
+        val token = gate.tryAcquire("vid_99", nowMs = 10_000L)
+        assertNotNull(token)
+        gate.release("vid_99", token = token!!, nowMs = 10_200L)
+        // Optimistic lock holds for 2.2s post-release to block stale server snapshot flicker
         assertTrue(gate.isOptimisticStateLocked("vid_99", nowMs = 12_000L))
         assertFalse(gate.isOptimisticStateLocked("vid_99", nowMs = 13_000L))
     }

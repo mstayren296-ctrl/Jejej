@@ -687,7 +687,6 @@ private fun VesperMainShell(
                             3 -> GroupLoungeScreen(
                                 currentUserId = viewModel.currentUserId,
                                 currentUserDisplayName = userProfile?.fullName?.ifBlank { userProfile?.username }.orEmpty().ifBlank { "Member" },
-                                isAdmin = false,
                                 groupsState = groupsState,
                                 isRefreshingGroups = isRefreshingGroups,
                                 selectedGroup = selectedGroup,
@@ -732,7 +731,6 @@ private fun VesperMainShell(
                                 followingUserIds = followingUserIds,
                                 isDarkMode = isDarkMode,
                                 isRefreshing = isRefreshingFeed,
-                                isWipingData = false,
                                 onToggleDarkMode = viewModel::setDarkMode,
                                 onUpdateProfile = viewModel::updateProfile,
                                 onToggleFollow = viewModel::toggleFollowUser,
@@ -758,9 +756,6 @@ private fun VesperMainShell(
                                 },
                                 blockedUserIds = blockedUserIds,
                                 onUnblockUser = viewModel::unblockUser,
-                                onWipeAllUsersVideos = {},
-                                isAdmin = false,
-                                onOpenAdminPanel = {},
                                 onSignOut = onSignOut
                             )
                         }

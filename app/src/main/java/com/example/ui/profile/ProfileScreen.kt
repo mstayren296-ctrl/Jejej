@@ -38,11 +38,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Edit
@@ -151,7 +149,6 @@ fun ProfileScreen(
     followingUserIds: Set<String> = emptySet(),
     isDarkMode: Boolean = false,
     isRefreshing: Boolean = false,
-    isWipingData: Boolean = false,
     onToggleDarkMode: (Boolean) -> Unit = {},
     onUpdateProfile: (
         fullName: String,
@@ -178,9 +175,6 @@ fun ProfileScreen(
     onToggleVisibility: (PostItem) -> Unit = {},
     blockedUserIds: Set<String> = emptySet(),
     onUnblockUser: (String) -> Unit = {},
-    onWipeAllUsersVideos: () -> Unit = {},
-    isAdmin: Boolean = false,
-    onOpenAdminPanel: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -190,7 +184,6 @@ fun ProfileScreen(
     var showChannelOverflowMenu by remember { mutableStateOf(false) }
     var showAnalyticsDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
-    var showWipeConfirmDialog by remember { mutableStateOf(false) }
     var showBlockedUsersDialog by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
     var detailsExpanded by remember { mutableStateOf(false) }
@@ -932,16 +925,10 @@ fun ProfileScreen(
     if (showSettingsDialog) {
         ChannelSettingsDialog(
             isDarkMode = isDarkMode,
-            isAdmin = isAdmin,
             grantedPermCount = grantedPermCount,
             totalPermCount = permSpecs.size,
             blockedUsersCount = blockedUserIds.size,
-            isWipingData = isWipingData,
             onToggleDarkMode = onToggleDarkMode,
-            onOpenAdminPanel = {
-                showSettingsDialog = false
-                onOpenAdminPanel()
-            },
             onOpenPermissions = {
                 showSettingsDialog = false
                 onOpenPermissions()
@@ -953,10 +940,6 @@ fun ProfileScreen(
             onOpenTerms = {
                 showSettingsDialog = false
                 showTermsDialog = true
-            },
-            onRequestWipeAllUsersVideos = {
-                showSettingsDialog = false
-                showWipeConfirmDialog = true
             },
             onSignOut = {
                 showSettingsDialog = false
@@ -977,47 +960,6 @@ fun ProfileScreen(
 
     if (showTermsDialog) {
         TermsAndGuidelinesDialog(onDismiss = { showTermsDialog = false })
-    }
-
-    if (showWipeConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showWipeConfirmDialog = false },
-            containerColor = ObsidianSurface,
-            titleContentColor = IvoryText,
-            title = {
-                Text(
-                    text = "Reset & Wipe All Users' Videos?",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            },
-            text = {
-                Text(
-                    text = "This permanently deletes all videos, Shorts, banners, watch history, likes, comments, and local media caches across the entire app so every account starts 100% fresh.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedSilver
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showWipeConfirmDialog = false
-                        onWipeAllUsersVideos()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = RubyError, contentColor = Color.White),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .testTag("confirm_wipe_all_videos_button")
-                ) {
-                    Text("Wipe Everything", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showWipeConfirmDialog = false }) {
-                    Text("Cancel", color = MutedSilver)
-                }
-            }
-        )
     }
 
     if (showEditDialog) {
@@ -1387,17 +1329,13 @@ private fun ChannelBannerItemCard(
 @Composable
 private fun ChannelSettingsDialog(
     isDarkMode: Boolean,
-    isAdmin: Boolean,
     grantedPermCount: Int,
     totalPermCount: Int,
     blockedUsersCount: Int,
-    isWipingData: Boolean,
     onToggleDarkMode: (Boolean) -> Unit,
-    onOpenAdminPanel: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenBlockedUsers: () -> Unit,
     onOpenTerms: () -> Unit,
-    onRequestWipeAllUsersVideos: () -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1469,36 +1407,6 @@ private fun ChannelSettingsDialog(
                 ) {
                     Icon(Icons.Outlined.Gavel, contentDescription = null, tint = IvoryText, modifier = Modifier.size(20.dp))
                     Text("Terms & Community Guidelines", style = MaterialTheme.typography.bodyMedium, color = IvoryText)
-                }
-                if (isAdmin) {
-                    HorizontalDivider(color = GlassBorderSubtle)
-                    Surface(
-                        color = RubyError.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, RubyError.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !isWipingData, onClick = onRequestWipeAllUsersVideos)
-                            .testTag("wipe_all_videos_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isWipingData) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = RubyError)
-                            } else {
-                                Icon(Icons.Outlined.DeleteForever, contentDescription = null, tint = RubyError, modifier = Modifier.size(20.dp))
-                            }
-                            Text(
-                                text = if (isWipingData) "Wiping all data..." else "Reset & Wipe All Users' Videos",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = RubyError
-                            )
-                        }
-                    }
                 }
                 Row(
                     modifier = Modifier

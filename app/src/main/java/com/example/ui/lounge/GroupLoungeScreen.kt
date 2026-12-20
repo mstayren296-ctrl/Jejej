@@ -173,7 +173,6 @@ import kotlinx.coroutines.withContext
 fun GroupLoungeScreen(
     currentUserId: String,
     currentUserDisplayName: String = "You",
-    isAdmin: Boolean = false,
     groupsState: UiState<List<GroupRoom>>,
     isRefreshingGroups: Boolean = false,
     selectedGroup: GroupRoom?,
@@ -217,8 +216,7 @@ fun GroupLoungeScreen(
     var unlockedGroupIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val tryEnterGroup: (GroupRoom) -> Unit = { room ->
-        val canBypassLock = isAdmin ||
-            !room.isPasswordProtected ||
+        val canBypassLock = !room.isPasswordProtected ||
             room.creatorId == currentUserId ||
             unlockedGroupIds.contains(room.id)
         if (canBypassLock) {
@@ -234,7 +232,6 @@ fun GroupLoungeScreen(
             group = selectedGroup,
             currentUserId = currentUserId,
             currentUserDisplayName = currentUserDisplayName,
-            isAdmin = isAdmin,
             messagesState = messagesState,
             nameSticker = nameSticker,
             typingUsers = typingUsers,
@@ -364,7 +361,7 @@ fun GroupLoungeScreen(
                             ) {
                                 items(groups, key = { it.id }) { room ->
                                     val isLiveHere = activeVoiceGroupId == room.id
-                                    val isGroupOwner = isAdmin || room.creatorId == currentUserId || room.creatorId.isBlank()
+                                    val isGroupOwner = room.creatorId == currentUserId || room.creatorId.isBlank()
                                     val isLockedForMe = room.isPasswordProtected &&
                                         !isGroupOwner &&
                                         !unlockedGroupIds.contains(room.id)
@@ -652,7 +649,6 @@ private fun GroupRoomDetailView(
     group: GroupRoom,
     currentUserId: String,
     currentUserDisplayName: String = "You",
-    isAdmin: Boolean = false,
     messagesState: UiState<List<GroupMessage>>,
     nameSticker: String = "❄️",
     typingUsers: List<String> = emptyList(),
@@ -953,7 +949,7 @@ private fun GroupRoomDetailView(
                     )
                 }
             }
-            if (isAdmin || group.creatorId == currentUserId || group.creatorId.isBlank()) {
+            if (group.creatorId == currentUserId || group.creatorId.isBlank()) {
                 var detailMenuOpen by remember { mutableStateOf(false) }
                 Box {
                     IconButton(
@@ -1188,7 +1184,7 @@ private fun GroupRoomDetailView(
                 ) {
                     items(messages, key = { it.id.ifBlank { "${it.senderId}_${it.text.hashCode()}" } }) { msg ->
                         val isMine = msg.senderId == currentUserId
-                        val canDelete = (isAdmin || isMine || group.creatorId == currentUserId) && msg.id.isNotBlank()
+                        val canDelete = (isMine || group.creatorId == currentUserId) && msg.id.isNotBlank()
                         GroupMessageRow(
                             message = msg,
                             isMine = isMine,
