@@ -10,15 +10,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val VesperLightColorScheme = lightColorScheme(
-    primary = AdminCrimson,
+    primary = StudioCyanSoft,
     onPrimary = Color.White,
     primaryContainer = YouTubeLightSurface,
     onPrimaryContainer = YouTubeDarkText,
-    secondary = AdminCobaltColor,
+    secondary = AdminEmeraldColor,
     onSecondary = Color.White,
     secondaryContainer = YouTubeLightElevated,
     onSecondaryContainer = YouTubeDarkText,
-    tertiary = AdminEmeraldColor,
+    tertiary = AdminCobaltColor,
     onTertiary = Color.White,
     background = Color(0xFFF8FAFC),
     onBackground = YouTubeDarkText,
@@ -33,16 +33,16 @@ private val VesperLightColorScheme = lightColorScheme(
 )
 
 private val VesperDarkColorScheme = darkColorScheme(
-    primary = AdminCrimson,
-    onPrimary = Color.White,
+    primary = StudioCyan,
+    onPrimary = Color(0xFF041318),
     primaryContainer = AdminSurfaceElevated,
     onPrimaryContainer = AdminTextPrimary,
-    secondary = AdminCobaltColor,
-    onSecondary = Color.White,
+    secondary = AdminEmeraldColor,
+    onSecondary = Color(0xFF022014),
     secondaryContainer = AdminSurfaceElevated,
     onSecondaryContainer = AdminTextPrimary,
-    tertiary = AdminEmeraldColor,
-    onTertiary = Color.Black,
+    tertiary = AdminCobaltColor,
+    onTertiary = Color.White,
     background = AdminBg,
     onBackground = AdminTextPrimary,
     surface = AdminSurface,
